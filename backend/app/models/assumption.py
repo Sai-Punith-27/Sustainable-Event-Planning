@@ -1,6 +1,7 @@
+from datetime import date
 from decimal import Decimal
 from typing import Optional
-from sqlalchemy import Integer, Numeric, String, Text, ForeignKey
+from sqlalchemy import Date, Integer, Numeric, String, Text, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -33,6 +34,12 @@ class Assumption(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     confidence: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
     reference_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        default="VERIFIED",
+    )  # VERIFIED, UNVERIFIED, PROVISIONAL
+    effective_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
 
     # Relationships
     event: Mapped[Optional["Event"]] = relationship("Event", back_populates="assumptions")

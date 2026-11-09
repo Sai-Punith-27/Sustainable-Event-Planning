@@ -205,17 +205,6 @@ export const HomePage: React.FC = () => {
           </div>
         )}
       </div>
-
-      {/* Module Scope Notice */}
-      <div className="p-6 rounded-3xl bg-slate-100 border border-slate-200 text-xs text-slate-600 space-y-1">
-        <h4 className="font-bold text-slate-800">Current Scope & Future Modules</h4>
-        <p>
-          <strong>Implemented in Phase 3B:</strong> Event Management, Budget Ceilings, Constraints Engine, Food & Catering Module, Waste & Packaging Module, Multi-Objective Candidate Optimization, Comparative Trade-Off Table.
-        </p>
-        <p className="text-slate-500">
-          <strong>Future Phases:</strong> Energy Consumption, Participant Transportation, Venue Selection, Carbon Accounting, Vendor Marketplace, Machine Learning Forecasting.
-        </p>
-      </div>
     </div>
   );
 };

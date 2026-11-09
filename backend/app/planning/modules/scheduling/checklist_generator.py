@@ -374,6 +374,14 @@ class ChecklistGenerator:
             )
         )
 
+        for task in tasks:
+            if task.phase in (ChecklistPhase.BEFORE_EVENT, ChecklistPhase.EVENT_DAY_MORNING):
+                task.event_phase = "PRE_EVENT"
+            elif task.phase == ChecklistPhase.DURING_EVENT:
+                task.event_phase = "DURING_EVENT"
+            elif task.phase == ChecklistPhase.AFTER_EVENT:
+                task.event_phase = "POST_EVENT"
+
         return tasks
 
 

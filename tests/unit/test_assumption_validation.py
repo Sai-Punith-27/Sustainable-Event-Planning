@@ -88,3 +88,35 @@ def test_confidence_range_validation():
             unit="INR",
             confidence=Decimal("1.05"),
         )
+
+
+def test_assumption_create_with_verification_status_and_effective_date():
+    """Verify verification_status and effective_date can be set and validate properly."""
+    import datetime
+    from backend.app.schemas.assumption import AssumptionVerificationStatus
+
+    data = {
+        "category": "VENUE",
+        "parameter": "auditorium_sqft_per_person",
+        "value": "12",
+        "unit": "sqft/person",
+        "source_type": "REFERENCE",
+        "confidence": "0.95",
+        "verification_status": "VERIFIED",
+        "effective_date": "2026-03-01",
+    }
+    obj = AssumptionCreate(**data)
+    assert obj.verification_status == AssumptionVerificationStatus.VERIFIED
+    assert obj.effective_date == datetime.date(2026, 3, 1)
+
+    # Test default verification_status is VERIFIED
+    data_default = {
+        "category": "VENUE",
+        "parameter": "auditorium_sqft_per_person",
+        "value": "12",
+        "unit": "sqft/person",
+    }
+    obj_default = AssumptionCreate(**data_default)
+    assert obj_default.verification_status == AssumptionVerificationStatus.VERIFIED
+    assert obj_default.effective_date is None
+

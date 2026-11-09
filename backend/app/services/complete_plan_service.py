@@ -205,8 +205,25 @@ class CompletePlanService:
         estimated_cost = plan.estimated_cost if plan else None
         food_cost = plan.food_metrics.estimated_cost if (plan and plan.food_metrics) else None
         packaging_cost: Optional[Decimal] = None
-        if estimated_cost is not None and food_cost is not None and estimated_cost >= food_cost:
-            packaging_cost = estimated_cost - food_cost
+
+        if plan and plan.cost_breakdown:
+            pkg_items = [
+                it.amount
+                for it in plan.cost_breakdown
+                if (it.category or "").upper() in ("WASTE", "PACKAGING", "PACKAGING_HYDRATION")
+            ]
+            if pkg_items:
+                packaging_cost = sum(pkg_items)
+
+        if packaging_cost is None and estimated_cost is not None and food_cost is not None and estimated_cost >= food_cost:
+            # Fallback only when cost_breakdown contains only food and waste
+            other_items = [
+                it.amount
+                for it in (plan.cost_breakdown or [])
+                if (it.category or "").upper() not in ("FOOD", "FOOD_CATERING", "WASTE", "PACKAGING", "PACKAGING_HYDRATION")
+            ]
+            if not other_items:
+                packaging_cost = estimated_cost - food_cost
 
         is_budget_feasible = True
         remaining_contingency: Optional[Decimal] = None
@@ -270,14 +287,19 @@ class CompletePlanService:
 
         if plan and plan.food_metrics and plan.food_metrics.estimated_waste_kg:
             waste_kg = plan.food_metrics.estimated_waste_kg
+            is_pure_veg = (plan.food_metrics.non_veg_servings or 0) == 0 and (plan.food_metrics.veg_servings or 0) > 0
+            surplus_desc = (
+                "Arrange for clean packaging and rapid redistribution of untouched surplus vegetarian meals "
+                "to campus support staff or a local food charity within 1 hour after lunch."
+                if is_pure_veg
+                else "Arrange for clean packaging and rapid redistribution of untouched surplus meals "
+                "to campus support staff or a local food charity within 1 hour after lunch."
+            )
             sustainability_actions.append(
                 SustainabilityActionItem(
                     title="Surplus Food Recovery & Redistribution Protocol",
                     action_type="FOOD_WASTE_REDUCTION",
-                    description=(
-                        "Arrange for clean packaging and rapid redistribution of untouched surplus meals "
-                        "to campus support staff or a local food charity within 1 hour after lunch."
-                    ),
+                    description=surplus_desc,
                     target_metric=f"Divert unserved portions (estimated waste: ~{waste_kg} kg)",
                     verification_step="Log the number of surplus meals packed and handed over to the redistribution partner.",
                 )

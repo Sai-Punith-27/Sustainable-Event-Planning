@@ -125,6 +125,10 @@ const KNOWN_ASSUMPTION_TITLES: Record<string, string> = {
   plastic_straw_per_person: 'Plastic straws estimated per attendee',
   plastic_bag_per_person: 'Plastic bags estimated per attendee',
   cost_per_serving_inr: 'Assumed meal cost per attendee',
+  other_decorations_per_event: 'Decorations per event',
+  other_containers_per_event: 'Containers per event',
+  other_decorations_per_person: 'Decorations per attendee',
+  other_containers_per_person: 'Containers per attendee',
 };
 
 /**

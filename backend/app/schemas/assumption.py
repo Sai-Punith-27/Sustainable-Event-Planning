@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 from enum import Enum
 from typing import Optional
@@ -11,6 +12,14 @@ class AssumptionSourceType(str, Enum):
     ASSUMED = "ASSUMED"
     ACTUAL = "ACTUAL"
     ML_PREDICTED = "ML_PREDICTED"
+
+
+class AssumptionVerificationStatus(str, Enum):
+    """Verification status of an assumption."""
+    VERIFIED = "VERIFIED"
+    UNVERIFIED = "UNVERIFIED"
+    PROVISIONAL = "PROVISIONAL"
+    EXPIRED = "EXPIRED"
 
 
 class AssumptionScope(str, Enum):
@@ -36,6 +45,11 @@ class AssumptionBase(BaseModel):
         description="Optional confidence rating between 0.00 and 1.00",
     )
     reference_notes: Optional[str] = Field(default=None, description="External citation or empirical basis")
+    verification_status: AssumptionVerificationStatus = Field(
+        default=AssumptionVerificationStatus.VERIFIED,
+        description="Verification lifecycle status",
+    )
+    effective_date: Optional[date] = Field(default=None, description="Effective date for validity window")
 
 
 class AssumptionCreate(AssumptionBase):
@@ -51,6 +65,8 @@ class AssumptionUpdate(BaseModel):
     description: Optional[str] = None
     confidence: Optional[Decimal] = Field(default=None, ge=0, le=1)
     reference_notes: Optional[str] = None
+    verification_status: Optional[AssumptionVerificationStatus] = None
+    effective_date: Optional[date] = None
 
 
 class AssumptionResponse(AssumptionBase):
@@ -69,6 +85,11 @@ class ResolvedAssumption(BaseModel):
     confidence: Optional[Decimal] = Field(default=None, description="Confidence score")
     reference_notes: Optional[str] = Field(default=None, description="Notes or citations")
     scope: Optional[AssumptionScope] = Field(default=None, description="Scope of resolved assumption: GLOBAL or EVENT")
+    verification_status: Optional[AssumptionVerificationStatus] = Field(
+        default=AssumptionVerificationStatus.VERIFIED,
+        description="Verification state of resolved assumption",
+    )
+    effective_date: Optional[date] = Field(default=None, description="Effective date")
     is_resolved: bool = Field(default=True, description="True if a value was resolved, False if missing")
     explanation: Optional[str] = Field(default=None, description="Human-readable explanation of how the value was determined")
 

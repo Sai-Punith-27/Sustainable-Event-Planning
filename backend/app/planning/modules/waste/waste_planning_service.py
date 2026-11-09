@@ -52,7 +52,12 @@ class WastePlanningService:
             )
 
         # 3. Collect parameters to resolve from Assumption Engine
-        params_to_resolve: Set[str] = set()
+        params_to_resolve: Set[str] = {
+            "packaging_single_use_cost_default",
+            "packaging_reusable_cost_default",
+            "plastic_water_bottle_cost",
+            "plastic_water_station_cost_per_attendee",
+        }
 
         for item in request.packaging_items:
             item_key = item.item_type.value.lower()
@@ -61,12 +66,15 @@ class WastePlanningService:
             params_to_resolve.add(f"packaging_{item_key}_per_event")
             params_to_resolve.add(f"reusable_ratio_{item_key}")
             params_to_resolve.add(f"single_use_ratio_{item_key}")
+            params_to_resolve.add(f"packaging_single_use_cost_{item_key}")
+            params_to_resolve.add(f"packaging_reusable_cost_{item_key}")
 
         for item in request.plastic_items:
             item_key = item.item_type.value.lower()
             params_to_resolve.add(f"plastic_{item_key}_per_person")
             params_to_resolve.add(f"plastic_{item_key}_per_meal")
             params_to_resolve.add(f"plastic_{item_key}_per_event")
+            params_to_resolve.add(f"plastic_{item_key}_cost")
 
         for item in request.other_waste_items:
             item_key = item.name.lower().replace(" ", "_")

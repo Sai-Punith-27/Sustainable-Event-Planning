@@ -5,11 +5,21 @@ import { BudgetPage } from '../pages/BudgetPage';
 import { ConstraintsPage } from '../pages/ConstraintsPage';
 import { PlanningWizardProvider, usePlanningWizard } from '../context/PlanningWizardContext';
 import { planningApi } from '../api/planning';
+import { eventsApi } from '../api/events';
 
 vi.mock('../api/planning', () => ({
   planningApi: {
     generate: vi.fn(),
     selectPlan: vi.fn(),
+  },
+}));
+
+vi.mock('../api/events', () => ({
+  eventsApi: {
+    updateBudget: vi.fn(),
+    getById: vi.fn(),
+    create: vi.fn(),
+    list: vi.fn(),
   },
 }));
 
@@ -53,6 +63,75 @@ describe('Budget and Event Preferences (Constraints) Steps', () => {
     fireEvent.click(submitBtn);
 
     expect(screen.getByRole('alert')).toHaveTextContent(/valid non-negative budget/i);
+  });
+
+  it('persists updated budget to backend via eventsApi.updateBudget upon submission', async () => {
+    (eventsApi.updateBudget as any).mockResolvedValue({
+      id: 99,
+      name: 'Hackathon',
+      event_type: 'TECH_FEST',
+      expected_attendees: 100,
+      duration_days: 1,
+      budget: { total_budget: '70000', currency: 'INR' },
+    });
+
+    sessionStorage.setItem('wizard_event', JSON.stringify({ id: 99, name: 'Hackathon', expected_attendees: 100 }));
+    sessionStorage.setItem('wizard_event_id', '99');
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <BudgetPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const budgetInput = screen.getByLabelText(/Your Maximum Budget/i);
+    fireEvent.change(budgetInput, { target: { value: '70000' } });
+
+    const submitBtn = screen.getByRole('button', { name: /Continue to Constraints/i });
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(eventsApi.updateBudget).toHaveBeenCalledWith(99, {
+        total_budget: '70000',
+        currency: 'INR',
+      });
+    });
+  });
+
+  it('syncs input value when event is loaded from backend to prevent displaying stale state', async () => {
+    (eventsApi.getById as any).mockResolvedValueOnce({
+      id: 101,
+      name: 'Loaded Event',
+      event_type: 'TECH_FEST',
+      expected_attendees: 150,
+      duration_days: 2,
+      budget: { total_budget: '85000', currency: 'INR' },
+    });
+
+    // Simulate opening with event already saved in sessionStorage or loaded
+    sessionStorage.setItem(
+      'wizard_event',
+      JSON.stringify({
+        id: 101,
+        name: 'Loaded Event',
+        budget: { total_budget: '85000', currency: 'INR' },
+      })
+    );
+    sessionStorage.setItem('wizard_event_id', '101');
+    sessionStorage.setItem('wizard_budget', JSON.stringify({ total_budget: '85000', currency: 'INR' }));
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <BudgetPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const budgetInput = (await screen.findByLabelText(/Your Maximum Budget/i)) as HTMLInputElement;
+    expect(budgetInput.value).toBe('85000');
   });
 
   // --------------------------------------------------------------------------

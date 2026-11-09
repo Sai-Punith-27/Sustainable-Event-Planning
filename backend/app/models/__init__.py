@@ -5,6 +5,7 @@ from backend.app.models.cost import CostItem
 from backend.app.models.constraint import Constraint
 from backend.app.models.assumption import Assumption
 from backend.app.models.plan import Plan
+from backend.app.models.pricing import ReferencePrice
 
 __all__ = [
     "Base",
@@ -14,4 +15,5 @@ __all__ = [
     "Constraint",
     "Assumption",
     "Plan",
+    "ReferencePrice",
 ]

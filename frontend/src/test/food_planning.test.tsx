@@ -708,8 +708,8 @@ describe('Food Planning Page (Step 4)', () => {
         })
       );
       expect(screen.getByText('60 portions')).toBeInTheDocument();
-      expect(screen.getByText(/18 veg/i)).toBeInTheDocument();
-      expect(screen.getByText(/42 non-veg/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/18 veg/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/42 non-veg/i).length).toBeGreaterThan(0);
     });
   });
 
@@ -918,4 +918,341 @@ describe('Food Planning Page (Step 4)', () => {
     expect(screen.getByText(/200 Expected Attendees/i)).toBeInTheDocument();
     expect(screen.getByText(/1 Day Event/i)).toBeInTheDocument();
   });
+
+  it('accurately displays category food budget overrun vs total event budget overrun', async () => {
+    const overCategoryResponse = {
+      ...mockCalculationSuccessResponse,
+      cost_summary: {
+        ...mockCalculationSuccessResponse.cost_summary,
+        estimated_total_cost: '67500',
+        food_budget: '50000',
+        total_event_budget: '70000',
+        is_over_budget: true,
+        variance_amount: '17500',
+        is_over_event_budget: false,
+      },
+    };
+
+    (foodApi.planFood as any).mockResolvedValue(overCategoryResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/₹17,500 over allocated food budget/i)).toBeInTheDocument();
+    });
+
+    // Now test total event budget overrun when no food category cap is set
+    const overEventResponse = {
+      ...mockCalculationSuccessResponse,
+      cost_summary: {
+        ...mockCalculationSuccessResponse.cost_summary,
+        estimated_total_cost: '75000',
+        food_budget: undefined,
+        total_event_budget: '70000',
+        is_over_budget: false,
+        is_over_event_budget: true,
+        event_budget_variance: '5000',
+      },
+    };
+
+    (foodApi.planFood as any).mockResolvedValue(overEventResponse);
+
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/₹5,000 over total event budget/i)).toBeInTheDocument();
+    });
+  });
+
+  // =========================================================================
+  // Regression Tests: Dietary Preference Modes & Precedence (Phase 2 Critical Fix)
+  // =========================================================================
+
+  it('sends correct VEGETARIAN payload without vegetarian_ratio and inherits to meals', async () => {
+    (foodApi.planFood as any).mockResolvedValue(mockCalculationSuccessResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const vegButton = screen.getByRole('button', { name: /^Vegetarian only/i });
+    fireEvent.click(vegButton);
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(foodApi.planFood).toHaveBeenCalledWith(
+        expect.objectContaining({
+          default_dietary_preference: 'VEGETARIAN',
+          vegetarian_ratio: undefined,
+          meals: expect.arrayContaining([
+            expect.objectContaining({
+              meal_type: 'LUNCH',
+            }),
+          ]),
+        })
+      );
+    });
+
+    const callArg = (foodApi.planFood as any).mock.calls[(foodApi.planFood as any).mock.calls.length - 1][0];
+    expect(callArg.default_dietary_preference).toBe('VEGETARIAN');
+    expect(callArg.vegetarian_ratio).toBeUndefined();
+    // Inherited meal preference must NOT be hardcoded MIXED
+    expect(callArg.meals[0].dietary_preference).toBeUndefined();
+  });
+
+  it('sends correct NON_VEGETARIAN payload without vegetarian_ratio', async () => {
+    (foodApi.planFood as any).mockResolvedValue(mockCalculationSuccessResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const nonVegButton = screen.getByRole('button', { name: /^Non-vegetarian only/i });
+    fireEvent.click(nonVegButton);
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(foodApi.planFood).toHaveBeenCalledWith(
+        expect.objectContaining({
+          default_dietary_preference: 'NON_VEGETARIAN',
+          vegetarian_ratio: undefined,
+        })
+      );
+    });
+  });
+
+  it('sends MIXED payload with configured vegetarian ratio (e.g. 0.85)', async () => {
+    (foodApi.planFood as any).mockResolvedValue(mockCalculationSuccessResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const bothButton = screen.getByRole('button', { name: /^Both options/i });
+    fireEvent.click(bothButton);
+
+    const slider = screen.getByLabelText(/Vegetarian Portion Ratio/i);
+    fireEvent.change(slider, { target: { value: '0.85' } });
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(foodApi.planFood).toHaveBeenCalledWith(
+        expect.objectContaining({
+          default_dietary_preference: 'MIXED',
+          vegetarian_ratio: 0.85,
+        })
+      );
+    });
+  });
+
+  it('supports explicit per-meal dietary override in Section D customization', async () => {
+    (foodApi.planFood as any).mockResolvedValue(mockCalculationSuccessResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    // Global preference is Vegetarian
+    const vegButton = screen.getByRole('button', { name: /^Vegetarian only/i });
+    fireEvent.click(vegButton);
+
+    // Expand Section D customization
+    const customHeader = screen.getByRole('button', { name: /Adjust your food estimates/i });
+    fireEvent.click(customHeader);
+
+    // Find per-meal dietary select
+    const mealDietarySelect = screen.getByLabelText(/Dietary:/i);
+    expect(mealDietarySelect).toBeInTheDocument();
+
+    // Select explicit override NON_VEGETARIAN for this meal
+    fireEvent.change(mealDietarySelect, { target: { value: 'NON_VEGETARIAN' } });
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(foodApi.planFood).toHaveBeenCalledWith(
+        expect.objectContaining({
+          default_dietary_preference: 'VEGETARIAN',
+          meals: expect.arrayContaining([
+            expect.objectContaining({
+              meal_type: 'LUNCH',
+              dietary_preference: 'NON_VEGETARIAN',
+            }),
+          ]),
+        })
+      );
+    });
+  });
+
+  it('displays 120 vegetarian and 0 non-vegetarian portions for a 120-attendee vegetarian meal', async () => {
+    const vegResponse: FoodPlanResponse = {
+      ...mockCalculationSuccessResponse,
+      expected_attendees: 120,
+      total_estimated_servings: 120,
+      total_veg_servings: 120,
+      total_non_veg_servings: 0,
+      meal_plans: [
+        {
+          meal_type: 'LUNCH',
+          name: 'Main Lunch',
+          day: 1,
+          dietary_preference: 'VEGETARIAN',
+          attendee_count: 120,
+          participation_rate_used: '1.0',
+          participation_source: 'ASSUMPTION (DEFAULT_BENCHMARK)',
+          estimated_servings: 120,
+          veg_servings: 120,
+          non_veg_servings: 0,
+          unit_cost: '120.00',
+          total_cost: '14400.00',
+          cost_source: 'ASSUMPTION',
+        },
+      ],
+    };
+    (foodApi.planFood as any).mockResolvedValue(vegResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Meal Portions & Dietary Breakdown/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/120 vegetarian portions/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/0 non-vegetarian portions/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/120 total portions/i).length).toBeGreaterThan(0);
+    });
+  });
+
+  it('displays 0 vegetarian and 120 non-vegetarian portions for a 120-attendee non-vegetarian meal', async () => {
+    const nonVegResponse: FoodPlanResponse = {
+      ...mockCalculationSuccessResponse,
+      expected_attendees: 120,
+      total_estimated_servings: 120,
+      total_veg_servings: 0,
+      total_non_veg_servings: 120,
+      meal_plans: [
+        {
+          meal_type: 'LUNCH',
+          name: 'Main Lunch',
+          day: 1,
+          dietary_preference: 'NON_VEGETARIAN',
+          attendee_count: 120,
+          participation_rate_used: '1.0',
+          participation_source: 'ASSUMPTION (DEFAULT_BENCHMARK)',
+          estimated_servings: 120,
+          veg_servings: 0,
+          non_veg_servings: 120,
+          unit_cost: '180.00',
+          total_cost: '21600.00',
+          cost_source: 'ASSUMPTION',
+        },
+      ],
+    };
+    (foodApi.planFood as any).mockResolvedValue(nonVegResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Meal Portions & Dietary Breakdown/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/0 vegetarian portions/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/120 non-vegetarian portions/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/120 total portions/i).length).toBeGreaterThan(0);
+    });
+  });
+
+  it('displays actual calculated ratio and resulting portions for Both Options (70% and 85%)', async () => {
+    const mixedResponse70: FoodPlanResponse = {
+      ...mockCalculationSuccessResponse,
+      expected_attendees: 120,
+      total_estimated_servings: 120,
+      total_veg_servings: 84,
+      total_non_veg_servings: 36,
+      meal_plans: [
+        {
+          meal_type: 'LUNCH',
+          name: 'Main Lunch',
+          day: 1,
+          dietary_preference: 'MIXED',
+          attendee_count: 120,
+          participation_rate_used: '1.0',
+          participation_source: 'ASSUMPTION (DEFAULT_BENCHMARK)',
+          estimated_servings: 120,
+          veg_servings: 84,
+          non_veg_servings: 36,
+          unit_cost: '150.00',
+          total_cost: '18000.00',
+          cost_source: 'ASSUMPTION',
+        },
+      ],
+    };
+    (foodApi.planFood as any).mockResolvedValue(mixedResponse70);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    const calcBtn = screen.getByRole('button', { name: /Calculate Food Estimates/i });
+    fireEvent.click(calcBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Meal Portions & Dietary Breakdown/i)).toBeInTheDocument();
+      expect(screen.getByText(/Both options \(70% veg\)/i)).toBeInTheDocument();
+      expect(screen.getAllByText(/84 vegetarian portions/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/36 non-vegetarian portions/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/120 total portions/i).length).toBeGreaterThan(0);
+    });
+  });
 });
+

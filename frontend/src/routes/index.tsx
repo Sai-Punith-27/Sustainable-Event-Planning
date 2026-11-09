@@ -11,6 +11,7 @@ import { WastePlanningPage } from '../pages/WastePlanningPage';
 import { PlansPage } from '../pages/PlansPage';
 import { PlanComparisonPage } from '../pages/PlanComparisonPage';
 import { CompletePlanPage } from '../pages/CompletePlanPage';
+import { PricingAssumptionsPage } from '../pages/PricingAssumptionsPage';
 import { NotFoundPage } from '../pages/NotFoundPage';
 
 export const AppRoutes: React.FC = () => {
@@ -20,6 +21,7 @@ export const AppRoutes: React.FC = () => {
         {/* Landing / Dashboard */}
         <Route path="/" element={<HomePage />} />
         <Route path="/events" element={<EventsListPage />} />
+        <Route path="/pricing-assumptions" element={<PricingAssumptionsPage />} />
 
         {/* Guided Wizard Routes */}
         <Route path="/events/new" element={<EventCreationPage />} />

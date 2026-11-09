@@ -8,6 +8,7 @@ from backend.app.api.routes.plans import router as plans_router
 from backend.app.api.routes.budget import router as budget_router
 from backend.app.api.routes.assumptions import router as assumptions_router
 from backend.app.api.routes.planning import router as planning_router
+from backend.app.api.routes.pricing import router as pricing_router
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -42,3 +43,4 @@ app.include_router(plans_router, prefix=api_v1_prefix)
 app.include_router(budget_router, prefix=api_v1_prefix)
 app.include_router(assumptions_router, prefix=api_v1_prefix)
 app.include_router(planning_router, prefix=api_v1_prefix)
+app.include_router(pricing_router, prefix=api_v1_prefix)

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Leaf, Calendar, Sparkles } from 'lucide-react';
+import { Leaf, Calendar, Sparkles, Tag } from 'lucide-react';
 
 export const Header: React.FC = () => {
   const location = useLocation();
@@ -49,6 +49,18 @@ export const Header: React.FC = () => {
             >
               <Calendar className="w-4 h-4" />
               <span>Events</span>
+            </Link>
+
+            <Link
+              to="/pricing-assumptions"
+              className={`inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                location.pathname === '/pricing-assumptions'
+                  ? 'bg-slate-100 text-slate-900'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Tag className="w-4 h-4" />
+              <span>Pricing & Benchmarks</span>
             </Link>
           </nav>
         </div>

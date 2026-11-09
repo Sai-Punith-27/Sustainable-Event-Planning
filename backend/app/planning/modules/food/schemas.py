@@ -104,7 +104,7 @@ class FoodPlanRequest(BaseModel):
     food_budget: Optional[Decimal] = Field(
         default=None,
         ge=0,
-        description="Food-specific budget limit; defaults to Event budget if omitted",
+        description="Food-specific category budget limit; remains None if omitted",
     )
     known_total_cost: Optional[Decimal] = Field(
         default=None,
@@ -159,9 +159,12 @@ class FoodCostSummary(BaseModel):
     cost_per_attendee: Optional[Decimal] = None
     breakdown_by_meal: Dict[str, Optional[Decimal]] = Field(default_factory=dict)
     food_budget: Optional[Decimal] = None
+    total_event_budget: Optional[Decimal] = None
     remaining_budget: Optional[Decimal] = None
     is_over_budget: Optional[bool] = None
     variance_amount: Optional[Decimal] = None
+    is_over_event_budget: Optional[bool] = None
+    event_budget_variance: Optional[Decimal] = None
 
 
 class FoodWasteSummary(BaseModel):

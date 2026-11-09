@@ -13,7 +13,6 @@ import {
   Loader2,
   AlertCircle,
   Info,
-  Clock,
   Layers,
   Recycle,
 } from 'lucide-react';
@@ -63,6 +62,10 @@ const PARAMETER_LABEL_MAP: Record<string, string> = {
   plastic_water_bottle_per_event: 'Water bottles per event',
   food_waste_percentage: 'Food waste rate',
   food_serving_weight_kg_default: 'Average meal portion weight',
+  other_decorations_per_event: 'Decorations per event',
+  other_containers_per_event: 'Containers per event',
+  other_decorations_per_person: 'Decorations per attendee',
+  other_containers_per_person: 'Containers per attendee',
 };
 
 const getHumanReadableParameter = (param: string): string => {
@@ -226,9 +229,10 @@ export const WastePlanningPage: React.FC = () => {
                 event_id: event.id,
                 meals: foodConfig.meals,
                 default_dietary_preference: foodConfig.default_dietary_preference,
-                vegetarian_ratio: foodConfig.vegetarian_ratio
-                  ? Number(foodConfig.vegetarian_ratio)
-                  : undefined,
+                vegetarian_ratio:
+                  foodConfig.default_dietary_preference === 'MIXED' && foodConfig.vegetarian_ratio
+                    ? Number(foodConfig.vegetarian_ratio)
+                    : undefined,
               },
               estimated_food_waste_servings: foodPlanResponse?.waste_summary?.estimated_waste_servings,
               estimated_food_waste_kg: foodPlanResponse?.waste_summary?.estimated_waste_kg,
@@ -286,16 +290,6 @@ export const WastePlanningPage: React.FC = () => {
           <p className="text-slate-600 text-sm sm:text-base mt-2 max-w-2xl">
             Estimate the waste your event may generate and find simple ways to reduce it.
           </p>
-        </div>
-
-        {/* Paper Waste Waitlist Notice */}
-        <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs text-amber-900 flex items-start space-x-3">
-          <Clock className="w-4 h-4 text-amber-600 mt-0.5 flex-shrink-0" />
-          <div>
-            <strong className="font-semibold text-amber-950">Release Note on Paper Waste:</strong> Paper waste
-            estimation is currently <strong>waitlisted</strong> and not active in this release. Active waste streams
-            include food waste, disposable items, plastic waste, and other materials.
-          </div>
         </div>
 
         {/* Error / Validation Alerts */}
@@ -582,6 +576,12 @@ export const WastePlanningPage: React.FC = () => {
                             {Number(wastePlanResponse.packaging_waste.reusable_percentage).toFixed(0)}% reusable
                           </span>
                         )}
+                        {wastePlanResponse.packaging_waste.total_reusable_items != null &&
+                          wastePlanResponse.packaging_waste.total_single_use_items != null && (
+                            <span className="block text-[11px] font-medium text-slate-500 mt-0.5">
+                              {Number(wastePlanResponse.packaging_waste.total_reusable_items)} reusable · {Number(wastePlanResponse.packaging_waste.total_single_use_items)} single-use
+                            </span>
+                          )}
                       </div>
                     ) : (
                       <span className="text-xs text-slate-400 italic">Estimate unavailable</span>
@@ -690,7 +690,7 @@ export const WastePlanningPage: React.FC = () => {
               {isExplanationOpen && (
                 <div className="p-4 sm:p-6 border-t border-slate-200 bg-white space-y-4">
                   <p className="text-xs text-slate-600">
-                    Calculations apply verified campus reference rates based on your event size ({event?.expected_attendees || 'attendees'} attendees) and selected categories:
+                    Calculations apply provisional campus reference rates requiring organizer confirmation based on your event size ({event?.expected_attendees || 'attendees'} attendees) and selected categories:
                   </p>
 
                   <div className="space-y-2.5">
@@ -728,14 +728,24 @@ export const WastePlanningPage: React.FC = () => {
                   </div>
 
                   {wastePlanResponse.missing_assumptions.length > 0 && (
-                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 space-y-1">
-                      <strong>Missing Parameters:</strong>
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 space-y-1.5">
+                      <div className="flex items-center space-x-1.5">
+                        <AlertCircle className="w-4 h-4 text-amber-700 flex-shrink-0" />
+                        <strong>Missing Parameters:</strong>
+                      </div>
                       <p>
                         The following reference parameters were not configured in the system:
                       </p>
-                      <ul className="list-disc list-inside text-[11px] pl-1">
+                      <ul className="list-disc list-inside text-[11px] pl-1 space-y-0.5">
                         {wastePlanResponse.missing_assumptions.map((m, i) => (
-                          <li key={i}>{getHumanReadableParameter(m)}</li>
+                          <li key={i}>
+                            <span className="font-semibold text-amber-950">{getHumanReadableParameter(m)}</span>
+                            {m.startsWith('other_') && (
+                              <span className="text-amber-700 ml-1">
+                                (Item requirement varies by event; configure an event-specific assumption or provide custom quantities to estimate).
+                              </span>
+                            )}
+                          </li>
                         ))}
                       </ul>
                     </div>

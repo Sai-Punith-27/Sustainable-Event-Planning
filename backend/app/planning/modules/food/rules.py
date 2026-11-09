@@ -24,6 +24,7 @@ class FoodRulesEngine:
         estimated_total_cost: Optional[Decimal],
         food_budget: Optional[Decimal],
         default_dietary_preference: DietaryPreference,
+        total_event_budget: Optional[Decimal] = None,
     ) -> List[FoodConstraintEvaluation]:
         """
         Evaluates structured constraints relevant to food planning.
@@ -32,11 +33,11 @@ class FoodRulesEngine:
         evaluations: List[FoodConstraintEvaluation] = []
 
         # Check dietary composition across planned meals
-        has_non_veg = any(
-            (m.dietary_preference in [DietaryPreference.NON_VEGETARIAN, DietaryPreference.MIXED]
-             and (m.non_veg_servings or 0) > 0)
-            for m in meal_plans
-        ) or default_dietary_preference in [DietaryPreference.NON_VEGETARIAN, DietaryPreference.MIXED]
+        has_non_veg = (
+            any((m.non_veg_servings or 0) > 0 for m in meal_plans)
+            if meal_plans
+            else (default_dietary_preference in [DietaryPreference.NON_VEGETARIAN, DietaryPreference.MIXED])
+        )
 
         for c in constraints:
             cat = (c.get("category") or "").upper()
@@ -77,14 +78,21 @@ class FoodRulesEngine:
 
             # 2. Food Budget Constraint
             elif cat in ["FOOD", "BUDGET"] and any(k in desc for k in ["food budget", "catering budget", "food cost limit"]):
-                if estimated_total_cost is not None and food_budget is not None:
-                    if estimated_total_cost > food_budget:
+                effective_limit = food_budget
+                if effective_limit is None and c.get("value"):
+                    try:
+                        effective_limit = Decimal(str(c.get("value")))
+                    except Exception:
+                        pass
+
+                if estimated_total_cost is not None and effective_limit is not None:
+                    if estimated_total_cost > effective_limit:
                         status = (
                             ConstraintEvaluationStatus.VIOLATED
                             if c_type == "REQUIRED"
                             else ConstraintEvaluationStatus.WARNING
                         )
-                        diff = estimated_total_cost - food_budget
+                        diff = estimated_total_cost - effective_limit
                         evaluations.append(
                             FoodConstraintEvaluation(
                                 constraint_id=c_id,
@@ -92,7 +100,7 @@ class FoodRulesEngine:
                                 constraint_type=c_type,
                                 description=c.get("description", "Food budget limit"),
                                 status=status,
-                                message=f"Estimated food cost (₹{estimated_total_cost:,.2f}) exceeds allocated budget (₹{food_budget:,.2f}) by ₹{diff:,.2f}.",
+                                message=f"Estimated food cost (₹{estimated_total_cost:,.2f}) exceeds allocated food budget (₹{effective_limit:,.2f}) by ₹{diff:,.2f}.",
                             )
                         )
                     else:
@@ -103,7 +111,7 @@ class FoodRulesEngine:
                                 constraint_type=c_type,
                                 description=c.get("description", "Food budget limit"),
                                 status=ConstraintEvaluationStatus.SATISFIED,
-                                message=f"Estimated food cost is within the allocated budget limit.",
+                                message=f"Estimated food cost is within the allocated food budget limit.",
                             )
                         )
 
@@ -131,6 +139,8 @@ class FoodRulesEngine:
         estimated_waste_servings: Optional[Decimal] = None,
         attrition_buffer_assumption: Optional[ResolvedAssumption] = None,
         assumptions_used: Optional[List[ResolvedAssumption]] = None,
+        total_event_budget: Optional[Decimal] = None,
+        is_over_event_budget: Optional[bool] = None,
     ) -> List[FoodRecommendation]:
         """
         Generates actionable, explainable, rule-based recommendations for organizers.
@@ -139,7 +149,7 @@ class FoodRulesEngine:
         """
         recommendations: List[FoodRecommendation] = []
 
-        # 1. Budget overrun mitigation (Calculation-driven)
+        # 1. Category food budget overrun mitigation (Calculation-driven)
         if is_over_budget and estimated_total_cost is not None and food_budget is not None:
             diff = estimated_total_cost - food_budget
             recommendations.append(
@@ -147,7 +157,7 @@ class FoodRulesEngine:
                     code="REC_FOOD_BUDGET_DEFICIT",
                     title="Mitigate Food Budget Deficit",
                     description=(
-                        f"Estimated catering cost of ₹{estimated_total_cost:,.2f} exceeds allocated budget of "
+                        f"Estimated catering cost of ₹{estimated_total_cost:,.2f} exceeds allocated food budget of "
                         f"₹{food_budget:,.2f} by ₹{diff:,.2f}. Consider reducing food unit costs, decreasing planned "
                         "servings, or adjusting the meal plan to bring costs within budget."
                     ),
@@ -156,6 +166,25 @@ class FoodRulesEngine:
                         f"₹{food_budget:,.2f}."
                     ),
                     impact="Cost Optimization",
+                )
+            )
+
+        # 1b. Total event budget overrun (when food cost alone exceeds total event budget)
+        if is_over_event_budget and estimated_total_cost is not None and total_event_budget is not None:
+            ev_diff = estimated_total_cost - total_event_budget
+            recommendations.append(
+                FoodRecommendation(
+                    code="REC_FOOD_EVENT_BUDGET_DEFICIT",
+                    title="Food Cost Exceeds Total Event Budget",
+                    description=(
+                        f"Estimated catering cost of ₹{estimated_total_cost:,.2f} alone exceeds the total event budget of "
+                        f"₹{total_event_budget:,.2f} by ₹{ev_diff:,.2f}. Consider adjusting menu selections or seeking event budget expansion."
+                    ),
+                    reason=(
+                        f"Estimated food cost of ₹{estimated_total_cost:,.2f} exceeds the total event budget of "
+                        f"₹{total_event_budget:,.2f}."
+                    ),
+                    impact="Budget Feasibility",
                 )
             )
 

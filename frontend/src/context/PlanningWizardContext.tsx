@@ -107,7 +107,6 @@ const defaultFoodConfig: FoodConfigState = {
       meal_type: 'LUNCH',
       name: 'Main Lunch',
       day: 1,
-      dietary_preference: 'MIXED',
     },
   ],
   default_dietary_preference: 'MIXED',
@@ -420,7 +419,10 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
             event_id: event.id,
             meals: foodConfig.meals,
             default_dietary_preference: foodConfig.default_dietary_preference,
-            vegetarian_ratio: foodConfig.vegetarian_ratio ? Number(foodConfig.vegetarian_ratio) : undefined,
+            vegetarian_ratio:
+              foodConfig.default_dietary_preference === 'MIXED' && foodConfig.vegetarian_ratio
+                ? Number(foodConfig.vegetarian_ratio)
+                : undefined,
             food_budget:
               foodConfig.budgetMode === 'ENTER' && foodConfig.food_budget
                 ? Number(foodConfig.food_budget)
@@ -443,7 +445,10 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
                     event_id: event.id,
                     meals: foodConfig.meals,
                     default_dietary_preference: foodConfig.default_dietary_preference,
-                    vegetarian_ratio: foodConfig.vegetarian_ratio ? Number(foodConfig.vegetarian_ratio) : undefined,
+                    vegetarian_ratio:
+                      foodConfig.default_dietary_preference === 'MIXED' && foodConfig.vegetarian_ratio
+                        ? Number(foodConfig.vegetarian_ratio)
+                        : undefined,
                   },
                   user_override_servings:
                     wasteConfig.food_waste_override_servings && Number(wasteConfig.food_waste_override_servings) > 0

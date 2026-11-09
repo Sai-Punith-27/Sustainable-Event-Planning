@@ -15,9 +15,7 @@ import { usePlanningWizard } from '../context/PlanningWizardContext';
 import { WizardProgress } from '../components/wizard/WizardProgress';
 import { EventSummaryBanner } from '../components/wizard/EventSummaryBanner';
 import { TimingWindowBar } from '../components/complete_plan/TimingWindowBar';
-import { EventTimetable } from '../components/complete_plan/EventTimetable';
-import { ExecutionChecklist } from '../components/complete_plan/ExecutionChecklist';
-import { ResourceManifest } from '../components/complete_plan/ResourceManifest';
+import { ThreePhaseEventPlan } from '../components/complete_plan/ThreePhaseEventPlan';
 import { PlanBudgetSummary } from '../components/complete_plan/PlanBudgetSummary';
 import { SustainabilityActionsList } from '../components/complete_plan/SustainabilityActionsList';
 import { AssumptionsDisclosure } from '../components/complete_plan/AssumptionsDisclosure';
@@ -334,26 +332,16 @@ export const CompletePlanPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* 1. Timetable */}
-              <EventTimetable
-                dailyTimetable={completePlan.daily_timetable}
-                schedulingWarnings={completePlan.scheduling_warnings}
-                schedulingConflicts={completePlan.scheduling_conflicts}
-              />
+              {/* Three-Phase Event Planning Experience (Pre-Event, During-Event, and Post-Event) */}
+              <ThreePhaseEventPlan completePlan={completePlan} />
 
-              {/* 2. Execution Checklist */}
-              <ExecutionChecklist checklist={completePlan.checklist} />
-
-              {/* 3. Resource Requirements */}
-              <ResourceManifest manifest={completePlan.resource_manifest} />
-
-              {/* 4. Budget Feasibility */}
+              {/* Budget Feasibility */}
               <PlanBudgetSummary budgetSummary={completePlan.budget_summary} />
 
-              {/* 5. Sustainability Commitments */}
+              {/* Sustainability Commitments */}
               <SustainabilityActionsList actions={completePlan.sustainability_actions} />
 
-              {/* 6. Transparency & Assumptions */}
+              {/* Transparency & Assumptions */}
               <AssumptionsDisclosure
                 assumptions={completePlan.assumptions_and_confirmations}
               />

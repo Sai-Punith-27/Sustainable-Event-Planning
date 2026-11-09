@@ -73,6 +73,16 @@ class ScheduleRequest(BaseModel):
         default=True,
         description="Whether to include setup and cleanup periods within the window",
     )
+    setup_minutes_override: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Optional override for pre-event setup duration in minutes",
+    )
+    cleanup_minutes_override: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Optional override for post-event cleanup duration in minutes",
+    )
     event_name: Optional[str] = Field(default=None, max_length=255, description="Optional event title")
 
     @model_validator(mode="after")
@@ -109,6 +119,10 @@ class TimetableSlot(BaseModel):
         description="Whether this slot involves a sustainability action (e.g. waste sorting, green briefing)",
     )
     is_suggestion: bool = Field(default=True, description="Identifies this activity as an unverified suggestion")
+    phase: Optional[str] = Field(
+        default=None,
+        description="Lifecycle phase: PRE_EVENT, DURING_EVENT, or POST_EVENT",
+    )
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -156,6 +170,10 @@ class ChecklistItem(BaseModel):
         description="Explicitly indicates this task is an unverified planning suggestion",
     )
     notes: Optional[str] = Field(default=None, description="Additional context or reminders")
+    event_phase: Optional[str] = Field(
+        default=None,
+        description="Unified three-phase classification: PRE_EVENT, DURING_EVENT, or POST_EVENT",
+    )
 
     model_config = ConfigDict(from_attributes=True)
 

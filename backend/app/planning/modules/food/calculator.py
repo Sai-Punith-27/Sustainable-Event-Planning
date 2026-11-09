@@ -34,6 +34,7 @@ class FoodCalculator:
         expected_attendees: int,
         resolved_assumptions: Dict[str, ResolvedAssumption],
         constraints: List[dict],
+        total_event_budget: Optional[Decimal] = None,
     ) -> FoodPlanResponse:
         """
         Executes deterministic food quantity, cost, waste, and constraint evaluation.
@@ -51,7 +52,15 @@ class FoodCalculator:
         for idx, meal in enumerate(request.meals):
             meal_label = meal.name or f"Day {meal.day} {meal.meal_type.value.capitalize()}"
             attendees = meal.attendee_count or expected_attendees
-            dietary = meal.dietary_preference or request.default_dietary_preference
+
+            # Resolve dietary preference:
+            # - If meal has an explicit individual dietary preference, respect that override.
+            # - If meal has no override (None), inherit the global default_dietary_preference.
+            dietary = (
+                meal.dietary_preference
+                if meal.dietary_preference is not None
+                else request.default_dietary_preference
+            )
 
             # Determine participation rate & servings
             servings, part_rate, part_source = cls._determine_servings(
@@ -110,6 +119,7 @@ class FoodCalculator:
             resolved_assumptions=resolved_assumptions,
             missing_assumptions=missing_assumptions,
             assumptions_used=assumptions_used,
+            total_event_budget=total_event_budget,
         )
 
         # -----------------------------------------------------------------
@@ -132,6 +142,7 @@ class FoodCalculator:
             estimated_total_cost=cost_summary.estimated_total_cost,
             food_budget=cost_summary.food_budget,
             default_dietary_preference=request.default_dietary_preference,
+            total_event_budget=total_event_budget,
         )
 
         attrition_buffer_assump = resolved_assumptions.get("food_participation_attrition_buffer_rate")
@@ -143,6 +154,8 @@ class FoodCalculator:
             estimated_waste_servings=waste_summary.estimated_waste_servings,
             attrition_buffer_assumption=attrition_buffer_assump,
             assumptions_used=assumptions_used,
+            total_event_budget=total_event_budget,
+            is_over_event_budget=cost_summary.is_over_event_budget or False,
         )
 
         # -----------------------------------------------------------------
@@ -162,8 +175,13 @@ class FoodCalculator:
 
         if cost_summary.is_over_budget:
             warnings.append(
-                f"Budget exceeded: Estimated cost of ₹{cost_summary.estimated_total_cost:,.2f} "
-                f"exceeds allocated budget of ₹{cost_summary.food_budget:,.2f}."
+                f"Food budget exceeded: Estimated food cost of ₹{cost_summary.estimated_total_cost:,.2f} "
+                f"exceeds allocated food budget of ₹{cost_summary.food_budget:,.2f} by ₹{cost_summary.variance_amount:,.2f}."
+            )
+        if cost_summary.is_over_event_budget:
+            warnings.append(
+                f"Total event budget exceeded: Estimated food cost of ₹{cost_summary.estimated_total_cost:,.2f} "
+                f"alone exceeds the total event budget of ₹{cost_summary.total_event_budget:,.2f} by ₹{cost_summary.event_budget_variance:,.2f}."
             )
 
         # Deduplicate missing assumptions & warnings
@@ -259,6 +277,8 @@ class FoodCalculator:
                 ratio = request_veg_ratio
             else:
                 assump = resolved_assumptions.get("vegetarian_ratio")
+                if not (assump and assump.is_resolved):
+                    assump = resolved_assumptions.get("dietary_vegetarian_ratio_default")
                 if assump and assump.is_resolved and assump.value:
                     try:
                         ratio = Decimal(assump.value)
@@ -287,6 +307,7 @@ class FoodCalculator:
         resolved_assumptions: Dict[str, ResolvedAssumption],
         missing_assumptions: List[str],
         assumptions_used: List[ResolvedAssumption],
+        total_event_budget: Optional[Decimal] = None,
     ) -> Tuple[FoodCostSummary, List[MealPlanResult]]:
         """Calculates food costs according to Approaches A, B, and C."""
         breakdown: Dict[str, Optional[Decimal]] = {}
@@ -351,17 +372,63 @@ class FoodCalculator:
                     breakdown[m.name] = c
                     total_acc += c
                 else:
-                    # Resolve cost per serving assumption
-                    meal_param = f"meal_cost_per_serving_{m.meal_type.value.lower()}"
+                    # Resolve cost per serving assumption based on meal type and dietary preference
+                    meal_key = m.meal_type.value.lower()
+                    meal_param = f"meal_cost_per_serving_{meal_key}"
                     default_param = "meal_cost_per_serving_default"
-                    assump = resolved_assumptions.get(meal_param)
+                    assump = None
+
+                    # Check for dietary-specific assumption if applicable
+                    if m.dietary_preference == DietaryPreference.VEGETARIAN:
+                        veg_candidates = [
+                            f"meal_cost_per_serving_veg_{meal_key}",
+                            f"meal_cost_per_serving_{meal_key}_veg",
+                            "meal_cost_per_serving_veg_default",
+                            "meal_cost_per_serving_vegetarian",
+                        ]
+                        for vc in veg_candidates:
+                            candidate_assump = resolved_assumptions.get(vc)
+                            if candidate_assump and candidate_assump.is_resolved:
+                                assump = candidate_assump
+                                break
+
+                    elif m.dietary_preference == DietaryPreference.NON_VEGETARIAN:
+                        non_veg_candidates = [
+                            f"meal_cost_per_serving_non_veg_{meal_key}",
+                            f"meal_cost_per_serving_{meal_key}_non_veg",
+                            "meal_cost_per_serving_non_veg_default",
+                        ]
+                        for nvc in non_veg_candidates:
+                            candidate_assump = resolved_assumptions.get(nvc)
+                            if candidate_assump and candidate_assump.is_resolved:
+                                assump = candidate_assump
+                                break
+
+                    # Fall back to general meal or default cost assumption
                     if not (assump and assump.is_resolved):
-                        assump = resolved_assumptions.get(default_param)
+                        assump = resolved_assumptions.get(meal_param)
+                        if not (assump and assump.is_resolved):
+                            assump = resolved_assumptions.get(default_param)
 
                     if assump and assump.is_resolved and assump.value:
                         try:
                             unit_cost = Decimal(assump.value)
-                            assumptions_used.append(assump)
+                            # If vegetarian meal and only general rate was found, apply vegetarian cost factor if configured
+                            if m.dietary_preference == DietaryPreference.VEGETARIAN and not any(
+                                tag in assump.parameter for tag in ["veg", "vegetarian"]
+                            ):
+                                veg_factor_assump = resolved_assumptions.get("food_vegetarian_cost_factor")
+                                if veg_factor_assump and veg_factor_assump.is_resolved and veg_factor_assump.value:
+                                    try:
+                                        vf = Decimal(veg_factor_assump.value)
+                                        unit_cost = (unit_cost * vf).quantize(Decimal("0.01"))
+                                        if veg_factor_assump not in assumptions_used:
+                                            assumptions_used.append(veg_factor_assump)
+                                    except Exception:
+                                        pass
+
+                            if assump not in assumptions_used:
+                                assumptions_used.append(assump)
                             m.unit_cost = unit_cost
                             if m.estimated_servings is not None:
                                 c = (unit_cost * Decimal(m.estimated_servings)).quantize(Decimal("0.01"))
@@ -392,7 +459,7 @@ class FoodCalculator:
                 cost_status = "UNAVAILABLE"
                 pricing_approach = "UNAVAILABLE"
 
-        # Budget comparison
+        # Category food budget comparison
         food_budget = request.food_budget
         remaining = None
         is_over = None
@@ -401,6 +468,13 @@ class FoodCalculator:
             remaining = food_budget - total_cost
             is_over = total_cost > food_budget
             variance = total_cost - food_budget
+
+        # Total event budget comparison
+        is_over_event = None
+        event_variance = None
+        if total_event_budget is not None and total_cost is not None:
+            is_over_event = total_cost > total_event_budget
+            event_variance = total_cost - total_event_budget
 
         # Cost per attendee
         cost_per_attendee = None
@@ -414,9 +488,12 @@ class FoodCalculator:
             cost_per_attendee=cost_per_attendee,
             breakdown_by_meal=breakdown,
             food_budget=food_budget,
+            total_event_budget=total_event_budget,
             remaining_budget=remaining,
             is_over_budget=is_over,
             variance_amount=variance,
+            is_over_event_budget=is_over_event,
+            event_budget_variance=event_variance,
         )
         return summary, meal_results
 

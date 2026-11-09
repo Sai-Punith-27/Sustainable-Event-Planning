@@ -9,6 +9,7 @@ from copy import deepcopy
 from datetime import date, time, timedelta
 from typing import List, Optional, Tuple
 
+from backend.app.schemas.assumption import ResolvedAssumption
 from backend.app.schemas.event import EventType
 from backend.app.planning.modules.food.schemas import MealType
 from backend.app.planning.modules.scheduling.schemas import (
@@ -45,9 +46,14 @@ class SchedulingEngine:
     """
 
     @classmethod
-    def generate_schedule(cls, request: ScheduleRequest) -> ScheduleResult:
+    def generate_schedule(
+        cls,
+        request: ScheduleRequest,
+        resolved_assumptions: Optional[dict] = None,
+    ) -> ScheduleResult:
         """
         Main entry point for generating an event timetable.
+        Integrates with centralized assumptions for setup, cleanup, and operational defaults.
         """
         # 1. Fetch template for event type
         template = get_template_for_event_type(request.event_type)
@@ -75,6 +81,7 @@ class SchedulingEngine:
                 day_num=day_num,
                 current_date=current_date,
                 template=template,
+                resolved_assumptions=resolved_assumptions,
             )
             daily_schedules.append(day_schedule)
             all_conflicts.extend(conflicts)
@@ -105,6 +112,7 @@ class SchedulingEngine:
         day_num: int,
         current_date: date,
         template: any,
+        resolved_assumptions: Optional[dict] = None,
     ) -> Tuple[DaySchedule, List[ScheduleConflict], List[str]]:
         """
         Builds a single-day chronological timetable within start_time and end_time.
@@ -116,9 +124,35 @@ class SchedulingEngine:
         end_min = _time_to_minutes(request.end_time)
         total_window = end_min - start_min
 
-        # Setup and cleanup buffer calculations
-        setup_min = template.recommended_setup_minutes if request.include_setup_cleanup else 0
-        cleanup_min = template.recommended_cleanup_minutes if request.include_setup_cleanup else 0
+        # Setup and cleanup buffer calculations resolved from centralized assumptions
+        if not request.include_setup_cleanup:
+            setup_min = 0
+            cleanup_min = 0
+        elif request.setup_minutes_override is not None:
+            setup_min = request.setup_minutes_override
+        elif resolved_assumptions and "setup_duration_minutes_default" in resolved_assumptions:
+            assump = resolved_assumptions["setup_duration_minutes_default"]
+            try:
+                val = getattr(assump, "value", None)
+                setup_min = int(float(val)) if val else template.recommended_setup_minutes
+            except Exception:
+                setup_min = template.recommended_setup_minutes
+        else:
+            setup_min = template.recommended_setup_minutes
+
+        if not request.include_setup_cleanup:
+            cleanup_min = 0
+        elif request.cleanup_minutes_override is not None:
+            cleanup_min = request.cleanup_minutes_override
+        elif resolved_assumptions and "cleanup_duration_minutes_default" in resolved_assumptions:
+            assump = resolved_assumptions["cleanup_duration_minutes_default"]
+            try:
+                val = getattr(assump, "value", None)
+                cleanup_min = int(float(val)) if val else template.recommended_cleanup_minutes
+            except Exception:
+                cleanup_min = template.recommended_cleanup_minutes
+        else:
+            cleanup_min = template.recommended_cleanup_minutes
 
         # Handle very short window gracefully: scale down setup and cleanup if window is tight
         if total_window < (setup_min + cleanup_min + 60):
@@ -233,6 +267,7 @@ class SchedulingEngine:
                     is_meal=False,
                     is_sustainability_action=True,
                     is_suggestion=True,
+                    phase="PRE_EVENT",
                 )
             )
             current_cursor += setup_min
@@ -255,6 +290,17 @@ class SchedulingEngine:
             if duration <= 0:
                 continue
 
+            item_act = item["activity_type"]
+            item_phase = (
+                "PRE_EVENT"
+                if item_act in (ActivityType.SETUP, ActivityType.REGISTRATION)
+                else (
+                    "POST_EVENT"
+                    if item_act in (ActivityType.CLEANUP, ActivityType.TEARDOWN)
+                    else "DURING_EVENT"
+                )
+            )
+
             slots.append(
                 TimetableSlot(
                     slot_id=f"slot_d{day_num}_{slot_counter:02d}_{item['code']}",
@@ -269,6 +315,7 @@ class SchedulingEngine:
                     meal_type=item.get("meal_type"),
                     is_sustainability_action=item.get("is_sustainability_action", False),
                     is_suggestion=True,
+                    phase=item_phase,
                 )
             )
             current_cursor += duration
@@ -290,6 +337,7 @@ class SchedulingEngine:
                     is_meal=False,
                     is_sustainability_action=False,
                     is_suggestion=True,
+                    phase="DURING_EVENT",
                 )
             )
             current_cursor += slack
@@ -316,6 +364,7 @@ class SchedulingEngine:
                     is_meal=False,
                     is_sustainability_action=True,
                     is_suggestion=True,
+                    phase="POST_EVENT",
                 )
             )
 

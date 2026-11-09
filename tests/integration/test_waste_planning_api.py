@@ -298,3 +298,215 @@ def test_api_waste_invalid_input_returns_422(client):
     )
     assert res.status_code == 422
 
+
+def test_api_waste_cups_resolved_from_baseline_default(client):
+    """
+    Test that cups needed per attendee and reusable ratio resolve cleanly
+    from baseline reference defaults without manual assumption posting,
+    accurately computing total, reusable, and single-use quantities.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Refreshment Break Symposium",
+            "event_type": "SYMPOSIUM",
+            "expected_attendees": 100,
+            "duration_days": 1,
+        },
+    )
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/waste",
+        json={
+            "event_id": event_id,
+            "packaging_items": [
+                {
+                    "item_type": "CUP",
+                    "calculation_basis": "PER_PERSON",
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "COMPLETE"
+    assert len(data["missing_assumptions"]) == 0
+
+    pkg = data["packaging_waste"]
+    assert float(pkg["total_items"]) == 100.00
+    assert float(pkg["total_reusable_items"]) == 40.00
+    assert float(pkg["total_single_use_items"]) == 60.00
+    assert float(pkg["reusable_percentage"]) == 40.0
+
+    cup = pkg["items"][0]
+    assert float(cup["total_quantity"]) == 100.00
+    assert float(cup["reusable_quantity"]) == 40.00
+    assert float(cup["single_use_quantity"]) == 60.00
+    assert cup["is_split_resolved"] is True
+
+
+def test_api_waste_cups_event_override_precedence(client):
+    """
+    Test that an event-specific assumption for cups (e.g. 2 cups/person, 80% reusable)
+    overrides the baseline reference default.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Tea Tasting Workshop",
+            "event_type": "WORKSHOP",
+            "expected_attendees": 50,
+            "duration_days": 1,
+        },
+    )
+    event_id = event_res.json()["id"]
+
+    # Post event-specific overrides
+    client.post(
+        "/api/v1/assumptions",
+        json={
+            "event_id": event_id,
+            "category": "WASTE",
+            "parameter": "packaging_cup_per_person",
+            "value": "2",
+            "unit": "items/person",
+            "source_type": "USER_PROVIDED",
+        },
+    )
+    client.post(
+        "/api/v1/assumptions",
+        json={
+            "event_id": event_id,
+            "category": "WASTE",
+            "parameter": "reusable_ratio_cup",
+            "value": "0.80",
+            "unit": "ratio",
+            "source_type": "USER_PROVIDED",
+        },
+    )
+
+    res = client.post(
+        "/api/v1/planning/waste",
+        json={
+            "event_id": event_id,
+            "packaging_items": [
+                {
+                    "item_type": "CUP",
+                    "calculation_basis": "PER_PERSON",
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "COMPLETE"
+
+    cup = data["packaging_waste"]["items"][0]
+    # 50 attendees * 2 cups/person = 100 cups
+    assert float(cup["total_quantity"]) == 100.00
+    # 80% reusable = 80 cups
+    assert float(cup["reusable_quantity"]) == 80.00
+    # 20% single-use = 20 cups
+    assert float(cup["single_use_quantity"]) == 20.00
+    assert cup["source_type"] == "USER_PROVIDED"
+
+
+def test_api_waste_unconfigured_decorations_and_containers_in_missing_assumptions(client):
+    """
+    Test that requesting decorations and containers with PER_EVENT basis
+    without configured assumptions reports missing_assumptions accurately.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Decorations Missing Test",
+            "event_type": "SEMINAR",
+            "expected_attendees": 100,
+            "duration_days": 1,
+        },
+    )
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/waste",
+        json={
+            "event_id": event_id,
+            "other_waste_items": [
+                {
+                    "name": "Decorations",
+                    "category": "DECORATIONS",
+                    "calculation_basis": "PER_EVENT",
+                    "unit": "items",
+                },
+                {
+                    "name": "Containers",
+                    "category": "FOOD_CONTAINERS",
+                    "calculation_basis": "PER_EVENT",
+                    "unit": "items",
+                },
+            ],
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] in ["PARTIAL", "BLOCKED"]
+    assert "other_decorations_per_event" in data["missing_assumptions"]
+    assert "other_containers_per_event" in data["missing_assumptions"]
+    assert data["other_waste"]["total_items"] is None
+
+
+def test_api_waste_event_configured_decorations_resolves_cleanly(client):
+    """
+    Test that configuring an event-specific assumption for decorations
+    enables calculation of other waste without guessing containers.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Festival with Stage Banners",
+            "event_type": "FEST",
+            "expected_attendees": 300,
+            "duration_days": 1,
+        },
+    )
+    event_id = event_res.json()["id"]
+
+    # Configure event assumption for decorations
+    client.post(
+        "/api/v1/assumptions",
+        json={
+            "event_id": event_id,
+            "category": "WASTE",
+            "parameter": "other_decorations_per_event",
+            "value": "8",
+            "unit": "items",
+            "source_type": "USER_PROVIDED",
+        },
+    )
+
+    res = client.post(
+        "/api/v1/planning/waste",
+        json={
+            "event_id": event_id,
+            "other_waste_items": [
+                {
+                    "name": "Decorations",
+                    "category": "DECORATIONS",
+                    "calculation_basis": "PER_EVENT",
+                    "unit": "items",
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "COMPLETE"
+    assert "other_decorations_per_event" not in data["missing_assumptions"]
+
+    dec_item = data["other_waste"]["items"][0]
+    assert float(dec_item["quantity"]) == 8.00
+    assert dec_item["source_type"] == "USER_PROVIDED"
+    assert float(data["other_waste"]["total_items"]) == 8.00
+
+

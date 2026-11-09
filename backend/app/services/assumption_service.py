@@ -38,6 +38,12 @@ class AssumptionService:
             description=assumption_in.description,
             confidence=assumption_in.confidence,
             reference_notes=assumption_in.reference_notes,
+            verification_status=(
+                assumption_in.verification_status.value
+                if hasattr(assumption_in.verification_status, "value")
+                else str(assumption_in.verification_status)
+            ),
+            effective_date=assumption_in.effective_date,
         )
 
         db.add(assumption)
@@ -84,7 +90,7 @@ class AssumptionService:
         update_dict = update_data.model_dump(exclude_unset=True)
         for key, value in update_dict.items():
             if value is not None:
-                if key == "source_type":
+                if key in ("source_type", "verification_status"):
                     setattr(assumption, key, value.value if hasattr(value, "value") else str(value))
                 else:
                     setattr(assumption, key, value.strip() if isinstance(value, str) else value)

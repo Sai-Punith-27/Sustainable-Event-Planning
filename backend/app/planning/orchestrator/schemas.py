@@ -120,6 +120,9 @@ class WasteMetrics(BaseModel):
     total_other_items: Optional[Decimal] = None
 
 
+from backend.app.planning.cost_engine.schemas import CostBreakdownItem
+
+
 class CandidateEvaluation(BaseModel):
     """
     Complete evaluation of a candidate configuration after modules, cost,
@@ -130,6 +133,7 @@ class CandidateEvaluation(BaseModel):
     configuration: CandidateConfiguration
     feasible: bool = True
     total_cost: Optional[Decimal] = None
+    cost_breakdown: List[CostBreakdownItem] = Field(default_factory=list)
     food_metrics: Optional[FoodMetrics] = None
     waste_metrics: Optional[WasteMetrics] = None
     sustainability_metrics: List[SustainabilityMetric] = Field(default_factory=list)
@@ -150,6 +154,8 @@ class PlanAlternative(BaseModel):
     candidate_id: str
     feasible: bool
     estimated_cost: Optional[Decimal] = None
+    budget_remaining: Optional[Decimal] = None
+    cost_breakdown: List[CostBreakdownItem] = Field(default_factory=list)
     food_metrics: Optional[FoodMetrics] = None
     waste_metrics: Optional[WasteMetrics] = None
     sustainability_metrics: List[SustainabilityMetric] = Field(default_factory=list)

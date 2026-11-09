@@ -5,6 +5,7 @@ import { PlanCard } from '../components/planning/PlanCard';
 import { ExplainableMetric } from '../components/sustainability/ExplainableMetric';
 import { InfeasibleBudgetAlert } from '../components/planning/InfeasibleBudgetAlert';
 import { PlansPage } from '../pages/PlansPage';
+import { PlanComparisonPage } from '../pages/PlanComparisonPage';
 import { PlanningWizardProvider } from '../context/PlanningWizardContext';
 import { PlanAlternative } from '../types/planning';
 import {
@@ -518,5 +519,52 @@ describe('PlansPage Multi-Plan Grid Rendering', () => {
     expect(screen.getByText(/Active Selection:/i)).toBeInTheDocument();
     expect(screen.getAllByText('Cost-Effective Plan').length).toBe(2);
     expect(screen.getByText('Selected Plan')).toBeInTheDocument();
+  });
+
+  it('marks over-budget plans as Infeasible in PlanCard and does not display All preferences satisfied', () => {
+    const overBudgetPlan: PlanAlternative = {
+      ...basePlan,
+      estimated_cost: '67500',
+    };
+
+    render(
+      <PlanCard
+        plan={overBudgetPlan}
+        eventBudget={50000}
+        onSelect={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Infeasible \(Exceeds event budget\)/i)).toBeInTheDocument();
+    expect(screen.queryByText(/All preferences satisfied/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Deficit of ₹\s*17,500/i)).toBeInTheDocument();
+  });
+
+  it('displays Infeasible (Over budget) in PlanComparisonPage table for plans exceeding event budget', () => {
+    const overBudgetPlan: PlanAlternative = {
+      ...basePlan,
+      plan_id: 'plan_over_budget',
+      name: 'Over Budget Alternative',
+      estimated_cost: '67500',
+    };
+
+    sessionStorage.setItem('wizard_event', JSON.stringify({ id: 1, name: 'Tech Symposium', expected_attendees: 100 }));
+    sessionStorage.setItem(
+      'wizard_planning_response',
+      JSON.stringify(createPlanningResponse([basePlan, overBudgetPlan]))
+    );
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <PlanComparisonPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    // Over-budget plan must show Infeasible (Over budget) in Constraint Satisfaction row
+    expect(screen.getByText('Infeasible (Over budget)')).toBeInTheDocument();
+    // Feasible plan still shows All satisfied
+    expect(screen.getByText('All satisfied')).toBeInTheDocument();
   });
 });

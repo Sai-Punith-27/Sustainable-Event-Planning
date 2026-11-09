@@ -236,6 +236,8 @@ class PackagingItemResult(BaseModel):
     reusable_quantity: Optional[Decimal] = None
     single_use_quantity: Optional[Decimal] = None
     is_split_resolved: bool = True
+    unit_cost: Optional[Decimal] = None
+    total_cost: Optional[Decimal] = None
     source_type: Optional[WasteSourceType] = Field(
         default=None,
         description="Data provenance for packaging quantity",
@@ -249,6 +251,7 @@ class PackagingWasteSummary(BaseModel):
     total_reusable_items: Optional[Decimal] = None
     total_single_use_items: Optional[Decimal] = None
     reusable_percentage: Optional[Decimal] = None
+    estimated_cost: Optional[Decimal] = None
     items: List[PackagingItemResult] = Field(default_factory=list)
 
 
@@ -260,6 +263,8 @@ class PlasticItemResult(BaseModel):
     estimated_quantity: Optional[Decimal] = None
     user_override_quantity: Optional[Decimal] = None
     planning_quantity: Optional[Decimal] = None
+    unit_cost: Optional[Decimal] = None
+    total_cost: Optional[Decimal] = None
     source_type: Optional[WasteSourceType] = Field(
         default=None,
         description="Data provenance for plastic quantity",
@@ -270,6 +275,7 @@ class PlasticItemResult(BaseModel):
 class PlasticWasteSummary(BaseModel):
     """Consolidated plastic waste summary."""
     total_planning_items: Optional[Decimal] = None
+    estimated_cost: Optional[Decimal] = None
     items: List[PlasticItemResult] = Field(default_factory=list)
 
 
@@ -280,6 +286,8 @@ class OtherWasteItemResult(BaseModel):
     calculation_basis: CalculationBasis
     quantity: Optional[Decimal] = None
     unit: str = "items"
+    unit_cost: Optional[Decimal] = None
+    total_cost: Optional[Decimal] = None
     source_type: Optional[WasteSourceType] = Field(
         default=None,
         description="Data provenance for other waste quantity",
@@ -290,6 +298,7 @@ class OtherWasteItemResult(BaseModel):
 class OtherWasteSummary(BaseModel):
     """Consolidated other waste summary."""
     total_items: Optional[Decimal] = None
+    estimated_cost: Optional[Decimal] = None
     items: List[OtherWasteItemResult] = Field(default_factory=list)
 
 
@@ -309,6 +318,7 @@ class WastePlanResponse(BaseModel):
     event_type: str
     expected_attendees: int
     status: WasteCalculationStatus
+    estimated_total_cost: Optional[Decimal] = None
     food_waste: Optional[FoodWasteResult] = None
     packaging_waste: PackagingWasteSummary
     plastic_waste: PlasticWasteSummary

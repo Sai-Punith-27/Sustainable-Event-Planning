@@ -9,6 +9,7 @@ import { ResourceManifest } from '../components/complete_plan/ResourceManifest';
 import { PlanBudgetSummary } from '../components/complete_plan/PlanBudgetSummary';
 import { SustainabilityActionsList } from '../components/complete_plan/SustainabilityActionsList';
 import { AssumptionsDisclosure } from '../components/complete_plan/AssumptionsDisclosure';
+import { ThreePhaseEventPlan } from '../components/complete_plan/ThreePhaseEventPlan';
 import { PlanningWizardProvider } from '../context/PlanningWizardContext';
 import { planningApi } from '../api/planning';
 import { CompletePlanResponse } from '../types/completePlan';
@@ -111,6 +112,19 @@ describe('Complete Event Plan (Phase 3 Frontend)', () => {
             is_sustainability_action: false,
             is_suggestion: false,
           },
+          {
+            slot_id: 'slot_3',
+            day: 1,
+            start_time: '16:30',
+            end_time: '17:00',
+            duration_minutes: 30,
+            title: 'Cleanup & Waste Segregation',
+            activity_type: 'CLEANUP',
+            description: 'Audit returning dishware and segregate waste streams',
+            is_meal: false,
+            is_sustainability_action: true,
+            is_suggestion: false,
+          },
         ],
       },
     ],
@@ -141,6 +155,26 @@ describe('Complete Event Plan (Phase 3 Frontend)', () => {
         phase: 'EVENT_DAY_MORNING',
         category: 'COMMUNICATIONS',
         deadline_relative: '08:30 AM',
+        is_sustainability_action: true,
+        is_suggestion: false,
+      },
+      {
+        task_id: 'task_3',
+        title: 'Supervise Dining Area Waste Stations',
+        description: 'Ensure attendees sort reusables and food scraps into appropriate bins',
+        phase: 'DURING_EVENT',
+        category: 'WASTE_MANAGEMENT',
+        deadline_relative: '13:00 PM',
+        is_sustainability_action: true,
+        is_suggestion: false,
+      },
+      {
+        task_id: 'task_4',
+        title: 'Post-Event Reusable Tableware Audit',
+        description: 'Collect all 450 plates, inspect condition, and prepare for washing return',
+        phase: 'AFTER_EVENT',
+        category: 'WASTE_MANAGEMENT',
+        deadline_relative: 'T+2 hours',
         is_sustainability_action: true,
         is_suggestion: false,
       },
@@ -312,11 +346,14 @@ describe('Complete Event Plan (Phase 3 Frontend)', () => {
       );
     });
 
-    // Dashboard sections should now render
+    // Dashboard sections should now render in the restored three-phase structure
     await waitFor(() => {
-      expect(screen.getByText('Event Timetable')).toBeInTheDocument();
-      expect(screen.getByText('Preparation & Delivery Checklist')).toBeInTheDocument();
-      expect(screen.getByText('Resource & Material Requirements')).toBeInTheDocument();
+      expect(screen.getByTestId('section-pre-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-during-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-post-event')).toBeInTheDocument();
+      expect(screen.getByText('Pre-Event Planning & Preparation')).toBeInTheDocument();
+      expect(screen.getByText('During-Event Execution & Operations')).toBeInTheDocument();
+      expect(screen.getByText('Post-Event Teardown, Cleanup & Review')).toBeInTheDocument();
       expect(screen.getByText('Plan Budget Summary')).toBeInTheDocument();
     });
   });
@@ -333,7 +370,7 @@ describe('Complete Event Plan (Phase 3 Frontend)', () => {
     expect(screen.getByText('Sustainable Venue Setup')).toBeInTheDocument();
     expect(screen.getAllByText('Networking Lunch').length).toBeGreaterThan(0);
     expect(screen.getByText(/Meal: LUNCH/i)).toBeInTheDocument();
-    expect(screen.getByText(/Eco Action/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Eco Action/i).length).toBeGreaterThan(0);
 
     // 12-hour formatted slot times
     expect(screen.getByText('09:00 AM – 10:00 AM')).toBeInTheDocument();
@@ -346,7 +383,7 @@ describe('Complete Event Plan (Phase 3 Frontend)', () => {
   });
 
   it('supports interactive checklist checkboxes and displays temporary progress notice', () => {
-    render(<ExecutionChecklist checklist={mockCompletePlanResponse.checklist} />);
+    render(<ExecutionChecklist checklist={mockCompletePlanResponse.checklist.slice(0, 2)} />);
 
     expect(screen.getByText(/Session-only Tracker/i)).toBeInTheDocument();
     expect(screen.getByText(/0 \/ 2 \(0%\)/i)).toBeInTheDocument();
@@ -415,5 +452,120 @@ describe('Complete Event Plan (Phase 3 Frontend)', () => {
     // Parameter key should be translated
     expect(screen.getByText(/Expected leftover food/i)).toBeInTheDocument();
     expect(screen.getByText(/15%/i)).toBeInTheDocument();
+  });
+
+  describe('ThreePhaseEventPlan Component & Phase Isolation', () => {
+    it('renders the complete three-phase event planning experience (Pre-Event, During-Event, Post-Event)', () => {
+      render(<ThreePhaseEventPlan completePlan={mockCompletePlanResponse} />);
+
+      // All three distinct sections must be present
+      const preSection = screen.getByTestId('section-pre-event');
+      const duringSection = screen.getByTestId('section-during-event');
+      const postSection = screen.getByTestId('section-post-event');
+
+      expect(preSection).toBeInTheDocument();
+      expect(duringSection).toBeInTheDocument();
+      expect(postSection).toBeInTheDocument();
+
+      // Pre-event section contains preparation tasks, setup slot, and staging requirements
+      expect(screen.getByText('Pre-Event Planning & Preparation')).toBeInTheDocument();
+      expect(screen.getByText('Confirm Dishwashing Station')).toBeInTheDocument();
+      expect(screen.getByText('Morning Waste Briefing')).toBeInTheDocument();
+      expect(screen.getByText('Sustainable Venue Setup')).toBeInTheDocument();
+      expect(screen.getByText('Resource & Material Requirements')).toBeInTheDocument();
+
+      // During-event section contains live timetable and during-event tasks
+      expect(screen.getByText('During-Event Execution & Operations')).toBeInTheDocument();
+      expect(screen.getByText('Networking Lunch')).toBeInTheDocument();
+      expect(screen.getByText('Supervise Dining Area Waste Stations')).toBeInTheDocument();
+
+      // Post-event section contains cleanup slots, return tasks, and waste segregation review
+      expect(screen.getByText('Post-Event Teardown, Cleanup & Review')).toBeInTheDocument();
+      expect(screen.getByText('Cleanup & Waste Segregation')).toBeInTheDocument();
+      expect(screen.getByText('Post-Event Reusable Tableware Audit')).toBeInTheDocument();
+      expect(screen.getByText('Waste Segregation & Impact Review')).toBeInTheDocument();
+      expect(screen.getByText('Reusable Items to Collect:')).toBeInTheDocument();
+    });
+
+    it('supports tab switching between Pre-Event, During-Event, Post-Event, and All Phases', () => {
+      render(<ThreePhaseEventPlan completePlan={mockCompletePlanResponse} />);
+
+      // Initially all 3 sections are rendered
+      expect(screen.getByTestId('section-pre-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-during-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-post-event')).toBeInTheDocument();
+
+      // 1. Switch to Pre-Event tab
+      const preTab = screen.getByTestId('tab-pre-event');
+      fireEvent.click(preTab);
+      expect(screen.getByTestId('section-pre-event')).toBeInTheDocument();
+      expect(screen.queryByTestId('section-during-event')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('section-post-event')).not.toBeInTheDocument();
+
+      // 2. Switch to During-Event tab
+      const duringTab = screen.getByTestId('tab-during-event');
+      fireEvent.click(duringTab);
+      expect(screen.queryByTestId('section-pre-event')).not.toBeInTheDocument();
+      expect(screen.getByTestId('section-during-event')).toBeInTheDocument();
+      expect(screen.queryByTestId('section-post-event')).not.toBeInTheDocument();
+
+      // 3. Switch to Post-Event tab
+      const postTab = screen.getByTestId('tab-post-event');
+      fireEvent.click(postTab);
+      expect(screen.queryByTestId('section-pre-event')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('section-during-event')).not.toBeInTheDocument();
+      expect(screen.getByTestId('section-post-event')).toBeInTheDocument();
+
+      // 4. Switch back to All Phases tab
+      const allTab = screen.getByTestId('tab-all-phases');
+      fireEvent.click(allTab);
+      expect(screen.getByTestId('section-pre-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-during-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-post-event')).toBeInTheDocument();
+    });
+
+    it('supports interactive task check-off within ThreePhaseEventPlan', () => {
+      render(<ThreePhaseEventPlan completePlan={mockCompletePlanResponse} />);
+
+      expect(screen.getByText(/0\s*\/\s*4/i)).toBeInTheDocument();
+
+      const taskCheckbox = screen.getByRole('button', {
+        name: /Mark task Confirm Dishwashing Station as complete/i,
+      });
+      fireEvent.click(taskCheckbox);
+
+      expect(screen.getByText(/1\s*\/\s*4/i)).toBeInTheDocument();
+    });
+
+    it('preserves selected plan configuration across navigation and renders in confirmed plan overview', () => {
+      sessionStorage.setItem(
+        'wizard_event',
+        JSON.stringify({
+          id: 1,
+          name: 'Green Tech Symposium',
+          event_type: 'CONFERENCE',
+          expected_attendees: 200,
+          duration_days: 1,
+        })
+      );
+      sessionStorage.setItem('wizard_selected_plan', JSON.stringify(mockPlanAlternative));
+      sessionStorage.setItem('wizard_complete_plan', JSON.stringify(mockCompletePlanResponse));
+
+      render(
+        <BrowserRouter>
+          <PlanningWizardProvider>
+            <CompletePlanPage />
+          </PlanningWizardProvider>
+        </BrowserRouter>
+      );
+
+      // Selected plan details must be prominently preserved and displayed
+      expect(screen.getAllByText(/Green Tech Symposium/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/Maximum Reusable Alternative/i).length).toBeGreaterThan(0);
+      expect(screen.getByText(/200 participants/i)).toBeInTheDocument();
+      expect(screen.getByTestId('section-pre-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-during-event')).toBeInTheDocument();
+      expect(screen.getByTestId('section-post-event')).toBeInTheDocument();
+    });
   });
 });

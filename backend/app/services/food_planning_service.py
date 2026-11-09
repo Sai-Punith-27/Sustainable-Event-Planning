@@ -34,13 +34,8 @@ class FoodPlanningService:
         if not event:
             raise ValueError(f"Event with id {request.event_id} does not exist.")
 
-        # 2. Derive budget if not explicitly provided
-        food_budget = request.food_budget
-        if food_budget is None and event.budget:
-            # Note: Event total budget is available as upper reference
-            food_budget = event.budget.total_budget
-
-        effective_request = request.model_copy(update={"food_budget": food_budget})
+        # 2. Extract event total budget if available
+        total_event_budget = event.budget.total_budget if event.budget else None
 
         # 3. Retrieve event constraints
         db_constraints = db.query(Constraint).filter(Constraint.event_id == event.id).all()
@@ -59,7 +54,11 @@ class FoodPlanningService:
         params_to_resolve = {
             "meal_participation_rate_default",
             "meal_cost_per_serving_default",
+            "meal_cost_per_serving_veg_default",
+            "meal_cost_per_serving_non_veg_default",
+            "food_vegetarian_cost_factor",
             "vegetarian_ratio",
+            "dietary_vegetarian_ratio_default",
             "food_waste_percentage",
             "food_serving_weight_kg_default",
             "food_participation_attrition_buffer_rate",
@@ -69,6 +68,8 @@ class FoodPlanningService:
             meal_key = m.meal_type.value.lower()
             params_to_resolve.add(f"meal_participation_rate_{meal_key}")
             params_to_resolve.add(f"meal_cost_per_serving_{meal_key}")
+            params_to_resolve.add(f"meal_cost_per_serving_veg_{meal_key}")
+            params_to_resolve.add(f"meal_cost_per_serving_non_veg_{meal_key}")
             params_to_resolve.add(f"food_serving_weight_kg_{meal_key}")
 
         resolved_assumptions: Dict[str, ResolvedAssumption] = {}
@@ -84,12 +85,13 @@ class FoodPlanningService:
 
         # 5. Delegate pure calculation to FoodCalculator
         response = FoodCalculator.calculate(
-            request=effective_request,
+            request=request,
             event_name=event.name,
             event_type=event.event_type,
             expected_attendees=event.expected_attendees,
             resolved_assumptions=resolved_assumptions,
             constraints=constraints_data,
+            total_event_budget=total_event_budget,
         )
 
         return response

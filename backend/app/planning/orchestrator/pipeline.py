@@ -9,6 +9,7 @@ from typing import Any, List, Optional
 
 from backend.app.planning.constraint_engine.evaluator import constraint_evaluator
 from backend.app.planning.cost_engine.calculator import cost_calculator
+from backend.app.planning.cost_engine.schemas import CostBreakdownItem
 from backend.app.planning.modules.food_adapter import food_module_evaluator
 from backend.app.planning.modules.waste_adapter import waste_module_evaluator
 from backend.app.planning.orchestrator.candidate_generator import candidate_generator
@@ -35,6 +36,8 @@ class PlanningPipelineContext:
         expected_attendees: int = 100,
         resolved_assumptions: Any = None,
         constraints: Optional[List[ConstraintBase]] = None,
+        budget: Optional[Decimal] = None,
+        shared_fixed_costs: Optional[List[CostBreakdownItem]] = None,
     ):
         self.db = db
         self.event_name = event_name
@@ -42,6 +45,8 @@ class PlanningPipelineContext:
         self.expected_attendees = expected_attendees
         self.resolved_assumptions = resolved_assumptions or {}
         self.constraints = constraints or []
+        self.budget = budget
+        self.shared_fixed_costs = shared_fixed_costs or []
         self.food_result = None
 
 
@@ -62,6 +67,7 @@ class PlanningPipeline:
         constraints: Optional[List[ConstraintBase]] = None,
         db: Any = None,
         resolved_assumptions: Any = None,
+        shared_fixed_costs: Optional[List[CostBreakdownItem]] = None,
     ) -> PlanningResponse:
         """
         Executes the deterministic planning pipeline.
@@ -93,6 +99,8 @@ class PlanningPipeline:
                 expected_attendees=expected_attendees,
                 resolved_assumptions=resolved_assumptions,
                 constraints=all_constraints,
+                budget=effective_budget,
+                shared_fixed_costs=shared_fixed_costs,
             )
 
             # A. Evaluate Food Module
@@ -105,7 +113,8 @@ class PlanningPipeline:
             # C. Aggregate Cost
             cost_summary = cost_calculator.aggregate_costs(
                 food_cost=food_eval.estimated_cost,
-                waste_cost=None,
+                waste_cost=waste_eval.estimated_cost,
+                additional_items=shared_fixed_costs,
                 budget=effective_budget,
             )
 
@@ -162,6 +171,7 @@ class PlanningPipeline:
                     all_assumptions_used.append(a)
 
             all_missing_assumptions.extend(cand_missing)
+            warnings.extend(food_eval.warnings)
             warnings.extend(waste_eval.warnings)
 
             # G. Assemble candidate evaluation
@@ -172,6 +182,7 @@ class PlanningPipeline:
                     configuration=cand,
                     feasible=constraint_res.feasible,
                     total_cost=cost_summary.total_estimated_cost,
+                    cost_breakdown=cost_summary.items,
                     food_metrics=food_metrics,
                     waste_metrics=waste_metrics,
                     sustainability_metrics=sustainability_indicators,
@@ -196,14 +207,31 @@ class PlanningPipeline:
         if costs_available:
             min_feasible_budget = min(costs_available)
 
-        if not feasible_candidates and effective_budget is not None and min_feasible_budget is not None:
-            if min_feasible_budget > effective_budget:
+        if not feasible_candidates:
+            if effective_budget is not None and min_feasible_budget is not None and min_feasible_budget > effective_budget:
                 status = "INFEASIBLE_BUDGET"
                 budget_deficit = min_feasible_budget - effective_budget
                 unique_warnings.append(
                     f"No candidate configuration is feasible within current budget of ₹{effective_budget:.2f}. "
                     f"Minimum required estimated budget is ₹{min_feasible_budget:.2f} (deficit of ₹{budget_deficit:.2f})."
                 )
+                # Explain primary cost driver and components causing the budget problem
+                best_cand = min(evaluated_candidates, key=lambda c: c.total_cost if c.total_cost is not None else Decimal("Infinity"))
+                if best_cand.food_metrics and best_cand.food_metrics.estimated_cost:
+                    unique_warnings.append(
+                        f"Primary cost driver: Food catering service estimated at ₹{best_cand.food_metrics.estimated_cost:.2f} for {expected_attendees} attendees."
+                    )
+            else:
+                # Infeasible due to mandatory constraint violations
+                all_violations = []
+                for c in evaluated_candidates:
+                    for v in c.constraint_result.violations:
+                        if v.reason not in all_violations:
+                            all_violations.append(v.reason)
+                if all_violations:
+                    unique_warnings.append(
+                        f"No candidate configuration is feasible because mandatory constraints were violated: {'; '.join(all_violations)}"
+                    )
 
         # 4. Rank and select final plan alternatives
         plans: List[PlanAlternative] = []
@@ -211,6 +239,7 @@ class PlanningPipeline:
             plans = plan_ranker.select_plans(
                 evaluations=evaluated_candidates,
                 requested_objectives=request.planning_objectives,
+                budget=effective_budget,
             )
         elif status == "COMPLETE" and unique_missing:
             status = "PARTIAL"

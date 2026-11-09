@@ -48,6 +48,7 @@ export interface TimetableSlot {
   meal_type?: MealType | null;
   is_sustainability_action: boolean;
   is_suggestion: boolean;
+  phase?: 'PRE_EVENT' | 'DURING_EVENT' | 'POST_EVENT' | string | null;
 }
 
 export interface DaySchedule {
@@ -77,6 +78,7 @@ export interface ChecklistItem {
   is_sustainability_action: boolean;
   is_suggestion: boolean;
   notes?: string | null;
+  event_phase?: 'PRE_EVENT' | 'DURING_EVENT' | 'POST_EVENT' | string | null;
 }
 
 export interface ResourceItem {

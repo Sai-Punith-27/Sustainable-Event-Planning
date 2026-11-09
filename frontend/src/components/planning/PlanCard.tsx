@@ -172,6 +172,29 @@ export const PlanCard: React.FC<PlanCardProps> = ({
             </span>
           </div>
 
+          {/* Cost breakdown summary by category */}
+          {plan.cost_breakdown && plan.cost_breakdown.length > 0 && (
+            <div className="mt-2.5 pt-2 border-t border-slate-200/60 space-y-1">
+              <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wide block mb-1">
+                Cost Breakdown:
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {plan.cost_breakdown.map((item, idx) => (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center text-[11px] px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-700 font-medium"
+                    title={item.description}
+                  >
+                    <span className="text-slate-500 mr-1">{item.category}:</span>
+                    <strong className="text-slate-900 font-bold">
+                      ₹{Number(item.amount).toLocaleString()}
+                    </strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {budgetNum !== null && (
             <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs">
               <span className="text-slate-500">Budget Limit:</span>
@@ -183,7 +206,7 @@ export const PlanCard: React.FC<PlanCardProps> = ({
               ) : (
                 <span className="text-emerald-700 font-semibold flex items-center space-x-1">
                   <CheckCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                  <span>Remaining: ₹{(budgetDifference || 0).toLocaleString()}</span>
+                  <span>Remaining: ₹{((budgetDifference !== null ? budgetDifference : Number(plan.budget_remaining || 0))).toLocaleString()}</span>
                 </span>
               )}
             </div>
@@ -259,7 +282,17 @@ export const PlanCard: React.FC<PlanCardProps> = ({
         {/* Preferences / Constraints Status */}
         <div className="text-xs text-slate-600 mb-2 flex items-center justify-between">
           <span className="text-slate-500 font-medium">Preferences:</span>
-          {plan.constraint_result.feasible ? (
+          {isOverBudget ? (
+            <span className="text-rose-600 font-semibold flex items-center space-x-1">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+              <span>Infeasible (Exceeds event budget)</span>
+            </span>
+          ) : !plan.feasible || !plan.constraint_result.feasible ? (
+            <span className="text-rose-600 font-semibold flex items-center space-x-1">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+              <span>Hard constraints violated</span>
+            </span>
+          ) : (
             <span className="text-emerald-700 font-semibold flex items-center space-x-1">
               <CheckCircle className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
               <span>
@@ -268,11 +301,6 @@ export const PlanCard: React.FC<PlanCardProps> = ({
                   ? `Feasible (${plan.constraint_result.relaxed_constraints.length} relaxed)`
                   : 'All preferences satisfied'}
               </span>
-            </span>
-          ) : (
-            <span className="text-rose-600 font-semibold flex items-center space-x-1">
-              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-              <span>Hard constraints violated</span>
             </span>
           )}
         </div>

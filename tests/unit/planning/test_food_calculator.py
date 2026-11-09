@@ -733,3 +733,213 @@ def test_sixty_servings_mixed_diet_thirty_percent_veg():
     assert meal.non_veg_servings == 42
 
 
+# =========================================================================
+# Regression Tests: Dietary Preference Modes & Precedence (Phase 2 Critical Fix)
+# =========================================================================
+
+def test_dietary_mode_vegetarian_only_240_servings():
+    """VEGETARIAN mode produces 240 veg servings, 0 non-veg servings, 0 non-veg cost, and 0 non-veg waste."""
+    request = FoodPlanRequest(
+        event_id=1,
+        meals=[
+            MealInput(
+                meal_type=MealType.LUNCH,
+                user_servings=240,
+                # No meal-level override: inherits global VEGETARIAN
+            )
+        ],
+        default_dietary_preference=DietaryPreference.VEGETARIAN,
+    )
+    assumptions = {
+        "meal_cost_per_serving_veg_lunch": _make_mock_assumption("meal_cost_per_serving_veg_lunch", "120.00", "INR"),
+        "food_waste_percentage": _make_mock_assumption("food_waste_percentage", "0.10", "ratio"),
+        "food_serving_weight_kg_default": _make_mock_assumption("food_serving_weight_kg_default", "0.35", "kg"),
+    }
+    result = FoodCalculator.calculate(
+        request=request,
+        event_name="Green Conference",
+        event_type="CONFERENCE",
+        expected_attendees=240,
+        resolved_assumptions=assumptions,
+        constraints=[
+            {
+                "id": 1,
+                "category": "FOOD",
+                "constraint_type": "REQUIRED",
+                "description": "Vegetarian only campus policy",
+                "value": "VEGETARIAN",
+            }
+        ],
+    )
+    assert result.total_estimated_servings == 240
+    assert result.total_veg_servings == 240
+    assert result.total_non_veg_servings == 0
+    assert result.total_veg_servings + result.total_non_veg_servings == 240
+
+    meal = result.meal_plans[0]
+    assert meal.dietary_preference == DietaryPreference.VEGETARIAN
+    assert meal.estimated_servings == 240
+    assert meal.veg_servings == 240
+    assert meal.non_veg_servings == 0
+    # Cost: 240 * 120 = 28800.00 (all veg)
+    assert meal.total_cost == Decimal("28800.00")
+
+    # Waste: 240 * 0.10 = 24.00 servings (all veg)
+    assert result.waste_summary.estimated_waste_servings == Decimal("24.00")
+
+    # Constraint evaluation: Satisfied
+    assert len(result.constraints_evaluation) == 1
+    assert result.constraints_evaluation[0].status.value == "SATISFIED"
+
+
+def test_dietary_mode_non_vegetarian_only_240_servings():
+    """NON_VEGETARIAN mode produces 0 veg servings and 240 non-veg servings."""
+    request = FoodPlanRequest(
+        event_id=1,
+        meals=[
+            MealInput(
+                meal_type=MealType.DINNER,
+                user_servings=240,
+                # No meal-level override: inherits global NON_VEGETARIAN
+            )
+        ],
+        default_dietary_preference=DietaryPreference.NON_VEGETARIAN,
+    )
+    assumptions = {
+        "meal_cost_per_serving_non_veg_dinner": _make_mock_assumption("meal_cost_per_serving_non_veg_dinner", "180.00", "INR"),
+        "food_waste_percentage": _make_mock_assumption("food_waste_percentage", "0.10", "ratio"),
+        "food_serving_weight_kg_default": _make_mock_assumption("food_serving_weight_kg_default", "0.35", "kg"),
+    }
+    result = FoodCalculator.calculate(
+        request=request,
+        event_name="Annual Gala",
+        event_type="GALA",
+        expected_attendees=240,
+        resolved_assumptions=assumptions,
+        constraints=[],
+    )
+    assert result.total_estimated_servings == 240
+    assert result.total_veg_servings == 0
+    assert result.total_non_veg_servings == 240
+    assert result.total_veg_servings + result.total_non_veg_servings == 240
+
+    meal = result.meal_plans[0]
+    assert meal.dietary_preference == DietaryPreference.NON_VEGETARIAN
+    assert meal.estimated_servings == 240
+    assert meal.veg_servings == 0
+    assert meal.non_veg_servings == 240
+    # Cost: 240 * 180 = 43200.00 (all non-veg)
+    assert meal.total_cost == Decimal("43200.00")
+
+
+def test_dietary_mode_mixed_85_percent_240_servings():
+    """MIXED mode at 85% vegetarian ratio produces 204 veg and 36 non-veg servings summing to 240."""
+    request = FoodPlanRequest(
+        event_id=1,
+        meals=[
+            MealInput(
+                meal_type=MealType.LUNCH,
+                user_servings=240,
+            )
+        ],
+        default_dietary_preference=DietaryPreference.MIXED,
+        vegetarian_ratio=Decimal("0.85"),
+    )
+    result = FoodCalculator.calculate(
+        request=request,
+        event_name="Summit",
+        event_type="CONFERENCE",
+        expected_attendees=240,
+        resolved_assumptions={},
+        constraints=[],
+    )
+    assert result.total_estimated_servings == 240
+    assert result.total_veg_servings == 204
+    assert result.total_non_veg_servings == 36
+    assert result.total_veg_servings + result.total_non_veg_servings == 240
+
+    meal = result.meal_plans[0]
+    assert meal.dietary_preference == DietaryPreference.MIXED
+    assert meal.veg_servings == 204
+    assert meal.non_veg_servings == 36
+
+
+def test_dietary_mode_mixed_70_percent_default_240_servings():
+    """MIXED mode at 70% vegetarian ratio (standard benchmark) produces 168 veg and 72 non-veg servings."""
+    request = FoodPlanRequest(
+        event_id=1,
+        meals=[
+            MealInput(
+                meal_type=MealType.LUNCH,
+                user_servings=240,
+            )
+        ],
+        default_dietary_preference=DietaryPreference.MIXED,
+        vegetarian_ratio=Decimal("0.70"),
+    )
+    result = FoodCalculator.calculate(
+        request=request,
+        event_name="Campus Fair",
+        event_type="EXHIBITION",
+        expected_attendees=240,
+        resolved_assumptions={},
+        constraints=[],
+    )
+    assert result.total_estimated_servings == 240
+    assert result.total_veg_servings == 168
+    assert result.total_non_veg_servings == 72
+    assert result.total_veg_servings + result.total_non_veg_servings == 240
+
+
+def test_per_meal_dietary_override_precedence():
+    """Verifies that explicit per-meal overrides take precedence over global default,
+    while meals without overrides properly inherit the global default."""
+    request = FoodPlanRequest(
+        event_id=1,
+        meals=[
+            # Meal 1: No override -> inherits VEGETARIAN
+            MealInput(
+                meal_type=MealType.LUNCH,
+                name="Welcome Lunch",
+                day=1,
+                user_servings=120,
+                dietary_preference=None,
+            ),
+            # Meal 2: Explicit override -> NON_VEGETARIAN
+            MealInput(
+                meal_type=MealType.DINNER,
+                name="Networking Dinner",
+                day=1,
+                user_servings=120,
+                dietary_preference=DietaryPreference.NON_VEGETARIAN,
+            ),
+        ],
+        default_dietary_preference=DietaryPreference.VEGETARIAN,
+    )
+    result = FoodCalculator.calculate(
+        request=request,
+        event_name="Leadership Retreat",
+        event_type="RETREAT",
+        expected_attendees=120,
+        resolved_assumptions={},
+        constraints=[],
+    )
+    assert result.total_estimated_servings == 240
+    assert result.total_veg_servings == 120
+    assert result.total_non_veg_servings == 120
+    assert result.total_veg_servings + result.total_non_veg_servings == 240
+
+    m1 = result.meal_plans[0]
+    assert m1.dietary_preference == DietaryPreference.VEGETARIAN
+    assert m1.estimated_servings == 120
+    assert m1.veg_servings == 120
+    assert m1.non_veg_servings == 0
+
+    m2 = result.meal_plans[1]
+    assert m2.dietary_preference == DietaryPreference.NON_VEGETARIAN
+    assert m2.estimated_servings == 120
+    assert m2.veg_servings == 0
+    assert m2.non_veg_servings == 120
+
+
+

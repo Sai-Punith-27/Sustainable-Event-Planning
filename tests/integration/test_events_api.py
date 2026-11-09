@@ -100,3 +100,41 @@ def test_list_events(client):
     assert response.status_code == 200
     assert isinstance(response.json(), list)
     assert len(response.json()) >= 1
+
+
+def test_update_event_budget(client):
+    """Test updating the budget of an existing event."""
+    create_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Budget Update Summit",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 100,
+            "duration_days": 1,
+            "budget": {
+                "total_budget": "50000.00",
+                "currency": "INR",
+            },
+        },
+    )
+    assert create_res.status_code == 201
+    event_id = create_res.json()["id"]
+
+    # Update budget to 70000
+    put_res = client.put(
+        f"/api/v1/events/{event_id}/budget",
+        json={
+            "total_budget": "70000.00",
+            "currency": "INR",
+        },
+    )
+    assert put_res.status_code == 200
+    data = put_res.json()
+    assert float(data["budget"]["total_budget"]) == 70000.00
+    assert data["budget"]["currency"] == "INR"
+
+    # Verify retrieval reflects updated budget
+    get_res = client.get(f"/api/v1/events/{event_id}")
+    assert get_res.status_code == 200
+    assert float(get_res.json()["budget"]["total_budget"]) == 70000.00
+

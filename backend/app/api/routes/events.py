@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
+from backend.app.schemas.budget import BudgetCreate
 from backend.app.schemas.event import EventCreate, EventResponse
 from backend.app.services.event_service import event_service
 
@@ -42,6 +43,34 @@ def get_event(
     Returns 404 if the event does not exist.
     """
     event = event_service.get_event(db=db, event_id=event_id)
+    if not event:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Event with id {event_id} not found",
+        )
+    return event
+
+
+@router.put(
+    "/{event_id}/budget",
+    response_model=EventResponse,
+    summary="Update an event's budget ceiling",
+)
+def update_event_budget(
+    event_id: int,
+    budget_in: BudgetCreate,
+    db: Session = Depends(get_db),
+) -> EventResponse:
+    """
+    Updates or assigns the budget ceiling for an existing event.
+    Returns 404 if the event does not exist.
+    """
+    event = event_service.update_event_budget(
+        db=db,
+        event_id=event_id,
+        total_budget=budget_in.total_budget,
+        currency=budget_in.currency,
+    )
     if not event:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

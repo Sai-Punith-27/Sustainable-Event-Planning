@@ -138,7 +138,7 @@ class WasteModuleEvaluator(ModuleEvaluator):
         return ModuleEvaluationResult(
             module_name=self.module_name,
             success=True,
-            estimated_cost=None,  # Waste module does not calculate financial cost
+            estimated_cost=waste_response.estimated_total_cost,
             metrics=metrics,
             sustainability_indicators=indicators,
             assumptions_used=waste_response.assumptions_used,

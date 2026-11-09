@@ -184,10 +184,10 @@ describe('Waste Planning Page (Step 5 - Simplified MVP UX)', () => {
     expect(screen.queryByPlaceholderText(/Enter attendee count/i)).toBeNull();
   });
 
-  it('displays the waitlist notice for paper waste', async () => {
+  it('does not display the waitlist notice for paper waste', async () => {
     renderWastePlanningPage();
 
-    expect(screen.getByText(/Release Note on Paper Waste/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Release Note on Paper Waste/i)).not.toBeInTheDocument();
   });
 
   it('presents just the four selectable categories with descriptions', async () => {
@@ -469,4 +469,51 @@ describe('Waste Planning Page (Step 5 - Simplified MVP UX)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Switch Event/i }));
     expect(screen.getByTestId('pkg-count')).toHaveTextContent('2');
   });
+
+  it('accurately displays human-readable labels and contextual guidance for missing other-waste parameters', async () => {
+    const responseWithMissingOther: WastePlanResponse = {
+      ...mockWasteSuccessResponse,
+      status: 'PARTIAL',
+      missing_assumptions: ['other_decorations_per_event', 'other_containers_per_event'],
+    };
+    vi.mocked(wasteApi.planWaste).mockResolvedValueOnce(responseWithMissingOther);
+
+    renderWastePlanningPage();
+
+    fireEvent.click(screen.getByRole('button', { name: /Estimate my waste/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Partial Estimate')).toBeInTheDocument();
+    });
+
+    // Expand "How we estimated it"
+    fireEvent.click(screen.getByRole('button', { name: /How we estimated it/i }));
+
+    expect(screen.getByText('Missing Parameters:')).toBeInTheDocument();
+    expect(screen.getByText('Decorations per event')).toBeInTheDocument();
+    expect(screen.getByText('Containers per event')).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Item requirement varies by event; configure/i)
+    ).toHaveLength(2);
+  });
+
+  it('displays reusable washware breakdown and distinction from discarded items', async () => {
+    vi.mocked(wasteApi.planWaste).mockResolvedValueOnce(mockWasteSuccessResponse);
+
+    renderWastePlanningPage();
+
+    fireEvent.click(screen.getByRole('button', { name: /Estimate my waste/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Complete Estimate')).toBeInTheDocument();
+    });
+
+    // Total disposable items = 400
+    expect(screen.getByText('400')).toBeInTheDocument();
+    // 75% reusable
+    expect(screen.getByText(/75% reusable/i)).toBeInTheDocument();
+    // 300 reusable · 100 single-use
+    expect(screen.getByText(/300 reusable · 100 single-use/i)).toBeInTheDocument();
+  });
 });
+

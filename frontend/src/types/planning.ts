@@ -82,6 +82,26 @@ export interface WasteMetrics {
   total_other_items?: string | number | null;
 }
 
+export interface CostBreakdownItem {
+  item_id?: string;
+  item_name?: string;
+  category: string;
+  quantity?: string | number;
+  unit?: string;
+  unit_price?: string | number;
+  total_cost?: string | number;
+  price_source?: string;
+  is_fixed?: boolean;
+  is_mandatory?: boolean;
+  currency?: string;
+  calculation_explanation?: string;
+
+  // Backward-compatible fields
+  description: string;
+  amount: string | number;
+  source_type: string;
+}
+
 export interface PlanAlternative {
   plan_id: string;
   name: string;
@@ -89,6 +109,8 @@ export interface PlanAlternative {
   candidate_id: string;
   feasible: boolean;
   estimated_cost?: string | number | null;
+  budget_remaining?: string | number | null;
+  cost_breakdown?: CostBreakdownItem[];
   food_metrics?: FoodMetrics | null;
   waste_metrics?: WasteMetrics | null;
   sustainability_metrics: SustainabilityMetric[];

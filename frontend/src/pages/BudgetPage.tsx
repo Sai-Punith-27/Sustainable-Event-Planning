@@ -4,11 +4,12 @@ import { ArrowLeft, ArrowRight, DollarSign } from 'lucide-react';
 import { usePlanningWizard } from '../context/PlanningWizardContext';
 import { WizardProgress } from '../components/wizard/WizardProgress';
 import { EventSummaryBanner } from '../components/wizard/EventSummaryBanner';
+import { eventsApi } from '../api/events';
 
 export const BudgetPage: React.FC = () => {
   const navigate = useNavigate();
   const { eventId } = useParams<{ eventId: string }>();
-  const { event, loadEvent, budget, setBudget } = usePlanningWizard();
+  const { event, setEvent, loadEvent, budget, setBudget } = usePlanningWizard();
 
   const [totalBudget, setTotalBudget] = useState(budget.total_budget || '50000');
   const [currency, setCurrency] = useState(budget.currency || 'INR');
@@ -20,7 +21,21 @@ export const BudgetPage: React.FC = () => {
     }
   }, [eventId]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (event?.budget?.total_budget) {
+      setTotalBudget(String(event.budget.total_budget));
+      if (event.budget.currency) {
+        setCurrency(event.budget.currency);
+      }
+    } else if (budget.total_budget) {
+      setTotalBudget(budget.total_budget);
+      if (budget.currency) {
+        setCurrency(budget.currency);
+      }
+    }
+  }, [event?.budget?.total_budget, event?.budget?.currency, budget.total_budget, budget.currency]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const budgetNum = parseFloat(totalBudget);
     if (isNaN(budgetNum) || budgetNum < 0) {
@@ -28,12 +43,25 @@ export const BudgetPage: React.FC = () => {
       return;
     }
 
+    const targetId = eventId || event?.id;
+    if (targetId) {
+      try {
+        const updated = await eventsApi.updateBudget(Number(targetId), {
+          total_budget: totalBudget,
+          currency,
+        });
+        setEvent(updated);
+      } catch (err: any) {
+        setError(err.message || 'Failed to update event budget.');
+        return;
+      }
+    }
+
     setBudget({
       total_budget: totalBudget,
       currency,
     });
 
-    const targetId = eventId || event?.id;
     navigate(`/events/${targetId}/constraints`);
   };
 

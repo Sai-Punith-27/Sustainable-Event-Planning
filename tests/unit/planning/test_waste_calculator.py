@@ -553,3 +553,177 @@ def test_waste_provenance_preservation_across_source_types():
         assert any(a.parameter == "packaging_plate_per_person" for a in res.assumptions_used)
 
 
+def test_cups_calculation_reusable_vs_discarded_distinction():
+    """
+    Verify that cups used are distinguished from cups discarded.
+    Reusable cups are NOT classified as waste; only single-use cups are waste.
+    """
+    request = WastePlanRequest(
+        event_id=1,
+        attendee_count=200,
+        packaging_items=[
+            PackagingItemInput(
+                item_type=PackagingItemType.CUP,
+                calculation_basis=CalculationBasis.PER_PERSON,
+            )
+        ],
+    )
+    assumptions = {
+        "packaging_cup_per_person": _make_mock_assumption(
+            "packaging_cup_per_person", "1", "items/person", source=AssumptionSourceType.REFERENCE
+        ),
+        "reusable_ratio_cup": _make_mock_assumption(
+            "reusable_ratio_cup", "0.40", "ratio", source=AssumptionSourceType.REFERENCE
+        ),
+    }
+    result = WasteCalculator.calculate(
+        request=request,
+        event_name="Alumni Meet",
+        event_type="MEET",
+        expected_attendees=200,
+        resolved_assumptions=assumptions,
+    )
+    assert result.status == WasteCalculationStatus.COMPLETE
+    cup_item = result.packaging_waste.items[0]
+
+    # Total cups needed = 200 * 1 = 200
+    assert cup_item.total_quantity == Decimal("200")
+    # Reusable cups = 40% = 80 cups (washed, retained - NOT solid waste)
+    assert cup_item.reusable_quantity == Decimal("80")
+    # Discarded single-use cups = 60% = 120 cups (actual solid waste stream)
+    assert cup_item.single_use_quantity == Decimal("120")
+    assert cup_item.reusable_quantity + cup_item.single_use_quantity == cup_item.total_quantity
+
+    # Summary checks
+    assert result.packaging_waste.total_items == Decimal("200")
+    assert result.packaging_waste.total_reusable_items == Decimal("80")
+    assert result.packaging_waste.total_single_use_items == Decimal("120")
+    assert result.packaging_waste.reusable_percentage == Decimal("40.0")
+
+
+def test_decorations_and_containers_unconfigured_remain_unavailable():
+    """
+    Verify that decorations and containers per event without configured assumptions
+    or user inputs report estimate unavailable without inventing arbitrary values.
+    """
+    request = WastePlanRequest(
+        event_id=1,
+        expected_attendees=100,
+        other_waste_items=[
+            OtherWasteItemInput(
+                name="Decorations",
+                category=OtherWasteCategory.DECORATIONS,
+                calculation_basis=CalculationBasis.PER_EVENT,
+                unit="items",
+            ),
+            OtherWasteItemInput(
+                name="Containers",
+                category=OtherWasteCategory.FOOD_CONTAINERS,
+                calculation_basis=CalculationBasis.PER_EVENT,
+                unit="items",
+            ),
+        ],
+    )
+    result = WasteCalculator.calculate(
+        request=request,
+        event_name="Lecture",
+        event_type="LECTURE",
+        expected_attendees=100,
+        resolved_assumptions={},  # Neither other_decorations_per_event nor other_containers_per_event
+    )
+    assert result.status in [WasteCalculationStatus.PARTIAL, WasteCalculationStatus.BLOCKED]
+    assert "other_decorations_per_event" in result.missing_assumptions
+    assert "other_containers_per_event" in result.missing_assumptions
+
+    dec_item = next(o for o in result.other_waste.items if o.name == "Decorations")
+    assert dec_item.quantity is None
+    assert dec_item.source_type is None
+    assert "no other_decorations_per_event assumption is configured" in dec_item.explanation
+
+    cont_item = next(o for o in result.other_waste.items if o.name == "Containers")
+    assert cont_item.quantity is None
+    assert cont_item.source_type is None
+    assert "no other_containers_per_event assumption is configured" in cont_item.explanation
+
+    assert result.other_waste.total_items is None
+
+
+def test_no_cross_category_double_counting_or_incompatible_unit_summing():
+    """
+    Verify that food waste (servings), packaging (items), plastic (items),
+    and other waste (custom units) are tracked in independent result schemas
+    and never conflated or double-counted across categories.
+    """
+    request = WastePlanRequest(
+        event_id=1,
+        expected_attendees=150,
+        food_waste=FoodWasteInput(
+            estimated_food_waste_servings=Decimal("30.00"),
+            estimated_food_waste_kg=Decimal("10.50"),
+        ),
+        packaging_items=[
+            PackagingItemInput(
+                item_type=PackagingItemType.PLATE,
+                calculation_basis=CalculationBasis.PER_PERSON,
+            ),
+            PackagingItemInput(
+                item_type=PackagingItemType.CUP,
+                calculation_basis=CalculationBasis.PER_PERSON,
+            ),
+        ],
+        plastic_items=[
+            PlasticItemInput(
+                item_type=PlasticItemType.WATER_BOTTLE,
+                calculation_basis=CalculationBasis.PER_PERSON,
+            ),
+        ],
+        other_waste_items=[
+            OtherWasteItemInput(
+                name="Banner Stands",
+                category=OtherWasteCategory.DECORATIONS,
+                calculation_basis=CalculationBasis.CUSTOM,
+                quantity=Decimal("4"),
+                unit="stands",
+            ),
+        ],
+    )
+    assumptions = {
+        "packaging_plate_per_person": _make_mock_assumption("packaging_plate_per_person", "1", "items/person"),
+        "reusable_ratio_plate": _make_mock_assumption("reusable_ratio_plate", "0.50", "ratio"),
+        "packaging_cup_per_person": _make_mock_assumption("packaging_cup_per_person", "1", "items/person"),
+        "reusable_ratio_cup": _make_mock_assumption("reusable_ratio_cup", "0.40", "ratio"),
+        "plastic_water_bottle_per_person": _make_mock_assumption("plastic_water_bottle_per_person", "1", "items/person"),
+    }
+    result = WasteCalculator.calculate(
+        request=request,
+        event_name="Annual Symposium",
+        event_type="SYMPOSIUM",
+        expected_attendees=150,
+        resolved_assumptions=assumptions,
+    )
+    assert result.status == WasteCalculationStatus.COMPLETE
+
+    # 1. Food waste remains in servings/kg
+    assert result.food_waste.planning_servings == Decimal("30.00")
+    assert result.food_waste.estimated_kg == Decimal("10.50")
+
+    # 2. Packaging items: 150 plates + 150 cups = 300 items
+    assert result.packaging_waste.total_items == Decimal("300")
+    # Plates: 75 reusable, 75 single-use; Cups: 60 reusable, 90 single-use
+    assert result.packaging_waste.total_reusable_items == Decimal("135")
+    assert result.packaging_waste.total_single_use_items == Decimal("165")
+
+    # 3. Plastic items: 150 bottles
+    assert result.plastic_waste.total_planning_items == Decimal("150")
+
+    # 4. Other waste: 4 stands (unit="stands")
+    assert result.other_waste.total_items == Decimal("4")
+    assert result.other_waste.items[0].unit == "stands"
+
+    # Distinct categories are not summed into one meaningless aggregate number
+    assert len(result.packaging_waste.items) == 2
+    assert len(result.plastic_waste.items) == 1
+    assert len(result.other_waste.items) == 1
+
+
+

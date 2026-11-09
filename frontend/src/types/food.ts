@@ -75,9 +75,12 @@ export interface FoodCostSummary {
   cost_per_attendee?: string | number | null;
   breakdown_by_meal: Record<string, string | number | null>;
   food_budget?: string | number | null;
+  total_event_budget?: string | number | null;
   remaining_budget?: string | number | null;
   is_over_budget?: boolean | null;
   variance_amount?: string | number | null;
+  is_over_event_budget?: boolean | null;
+  event_budget_variance?: string | number | null;
 }
 
 export interface FoodWasteSummary {

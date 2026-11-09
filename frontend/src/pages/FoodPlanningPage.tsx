@@ -248,12 +248,26 @@ export const FoodPlanningPage: React.FC = () => {
 
   // Handle Dietary Preference Selection
   const handleDietaryChange = (pref: DietaryPreference) => {
-    setFoodConfig((prev) => ({
-      ...prev,
-      default_dietary_preference: pref,
-      // Reset or initialize vegetarian ratio default when switching
-      vegetarian_ratio: pref === 'MIXED' ? prev.vegetarian_ratio || '0.70' : prev.vegetarian_ratio,
-    }));
+    setFoodConfig((prev) => {
+      const prevDefault = prev.default_dietary_preference;
+      return {
+        ...prev,
+        default_dietary_preference: pref,
+        // Reset or initialize vegetarian ratio default when switching
+        vegetarian_ratio: pref === 'MIXED' ? prev.vegetarian_ratio || '0.70' : prev.vegetarian_ratio,
+        meals: prev.meals.map((m) => {
+          // If meal has no override or had the old default preference, keep it in sync with new default.
+          // Deliberate per-meal overrides (different from previous default) are preserved.
+          if (!m.dietary_preference || m.dietary_preference === prevDefault) {
+            return {
+              ...m,
+              dietary_preference: undefined, // Clears explicit override so it cleanly inherits new global default
+            };
+          }
+          return m;
+        }),
+      };
+    });
   };
 
   // Handle Budget Mode Selection
@@ -668,7 +682,7 @@ export const FoodPlanningPage: React.FC = () => {
                   </span>
                 </div>
                 <span className="text-xs text-slate-500 mt-0.5 block">
-                  Estimate catering costs automatically using verified campus benchmarks.
+                  Estimate catering costs automatically using provisional campus benchmarks requiring organizer confirmation.
                 </span>
               </div>
             </button>
@@ -859,6 +873,33 @@ export const FoodPlanningPage: React.FC = () => {
                                 </span>
                               </div>
                             </div>
+
+                            {/* Dietary preference override */}
+                            <div className="flex items-center space-x-1.5">
+                              <label
+                                htmlFor={`meal-dietary-${index}`}
+                                className="text-slate-600 font-medium text-[11px]"
+                              >
+                                Dietary:
+                              </label>
+                              <select
+                                id={`meal-dietary-${index}`}
+                                value={meal.dietary_preference || ''}
+                                onChange={(e) =>
+                                  updateMealCustomization(
+                                    index,
+                                    'dietary_preference',
+                                    e.target.value ? (e.target.value as DietaryPreference) : undefined
+                                  )
+                                }
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                              >
+                                <option value="">Inherit ({foodConfig.default_dietary_preference.toLowerCase()})</option>
+                                <option value="VEGETARIAN">Vegetarian only</option>
+                                <option value="NON_VEGETARIAN">Non-vegetarian only</option>
+                                <option value="MIXED">Both options</option>
+                              </select>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1015,7 +1056,7 @@ export const FoodPlanningPage: React.FC = () => {
                 Select your meals and calculate to see your food estimates.
               </p>
               <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                We'll project required servings, estimated catering expenditure, and expected surplus waste using verified campus benchmarks.
+                We'll project required servings, estimated catering expenditure, and expected surplus waste using provisional reference benchmarks requiring organizer confirmation.
               </p>
             </div>
           )}
@@ -1040,15 +1081,14 @@ export const FoodPlanningPage: React.FC = () => {
                       : 'Unavailable'}
                   </div>
                   {foodPlanResponse.total_veg_servings != null &&
-                    foodPlanResponse.total_non_veg_servings != null &&
-                    foodPlanResponse.total_non_veg_servings > 0 && (
-                      <div className="text-xs text-slate-500 mt-1.5 flex items-center gap-1.5">
+                    foodPlanResponse.total_non_veg_servings != null && (
+                      <div className="text-xs text-slate-500 mt-1.5 flex flex-wrap items-center gap-1.5">
                         <span className="text-emerald-700 font-semibold">
-                          {foodPlanResponse.total_veg_servings} veg
+                          {foodPlanResponse.total_veg_servings} vegetarian portions
                         </span>
                         <span>•</span>
                         <span className="text-amber-700 font-semibold">
-                          {foodPlanResponse.total_non_veg_servings} non-veg
+                          {foodPlanResponse.total_non_veg_servings} non-vegetarian portions
                         </span>
                       </div>
                     )}
@@ -1089,6 +1129,18 @@ export const FoodPlanningPage: React.FC = () => {
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                       <span>Within allocated food budget</span>
                     </div>
+                  ) : foodPlanResponse.cost_summary.is_over_event_budget ? (
+                    <div className="mt-2 text-[11px] font-bold text-rose-700 flex items-center space-x-1">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+                      <span>
+                        ₹{Number(foodPlanResponse.cost_summary.event_budget_variance).toLocaleString()} over total event budget
+                      </span>
+                    </div>
+                  ) : foodPlanResponse.cost_summary.total_event_budget ? (
+                    <div className="mt-2 text-[11px] font-semibold text-emerald-700 flex items-center space-x-1">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Within total event budget (no category cap)</span>
+                    </div>
                   ) : (
                     <p className="text-[11px] text-slate-500 mt-2">
                       Pricing: {foodPlanResponse.cost_summary.pricing_approach.toLowerCase().replace(/_/g, ' ')}
@@ -1128,6 +1180,72 @@ export const FoodPlanningPage: React.FC = () => {
                   </p>
                 </div>
               </div>
+
+              {/* Meal-by-Meal Portions & Dietary Breakdown Card */}
+              {foodPlanResponse.meal_plans && foodPlanResponse.meal_plans.length > 0 && (
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                      <Utensils className="w-3.5 h-3.5 text-emerald-600" />
+                      Meal Portions & Dietary Breakdown
+                    </span>
+                    <span className="text-[11px] text-slate-500 font-medium">
+                      {foodPlanResponse.total_estimated_servings} total portions across {foodPlanResponse.meal_plans.length} {foodPlanResponse.meal_plans.length === 1 ? 'meal' : 'meals'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 divide-y divide-slate-100">
+                    {foodPlanResponse.meal_plans.map((meal, idx) => {
+                      const totalPortions = meal.estimated_servings ?? 0;
+                      const vegPortions = meal.veg_servings ?? 0;
+                      const nonVegPortions = meal.non_veg_servings ?? 0;
+                      const calculatedVegPct = totalPortions > 0 && vegPortions != null
+                        ? Math.round((vegPortions / totalPortions) * 100)
+                        : null;
+
+                      return (
+                        <div key={idx} className="py-3 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <div className="flex items-center space-x-2.5">
+                            <span className="text-xs font-bold text-slate-900">
+                              {durationDays > 1 ? `Day ${meal.day} • ` : ''}
+                              {meal.name || meal.meal_type.charAt(0) + meal.meal_type.slice(1).toLowerCase()}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border ${
+                                meal.dietary_preference === 'VEGETARIAN'
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : meal.dietary_preference === 'NON_VEGETARIAN'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-sky-50 text-sky-800 border-sky-200'
+                              }`}
+                            >
+                              {meal.dietary_preference === 'VEGETARIAN'
+                                ? 'Vegetarian only'
+                                : meal.dietary_preference === 'NON_VEGETARIAN'
+                                ? 'Non-vegetarian only'
+                                : calculatedVegPct != null
+                                ? `Both options (${calculatedVegPct}% veg)`
+                                : 'Both options'}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3 text-xs">
+                            <span className="text-emerald-700 font-semibold bg-emerald-50/80 px-2 py-0.5 rounded-lg border border-emerald-100">
+                              {vegPortions} vegetarian portions
+                            </span>
+                            <span className="text-amber-700 font-semibold bg-amber-50/80 px-2 py-0.5 rounded-lg border border-amber-100">
+                              {nonVegPortions} non-vegetarian portions
+                            </span>
+                            <span className="text-slate-800 font-bold bg-slate-100 px-2.5 py-0.5 rounded-lg border border-slate-200">
+                              {totalPortions} total portions
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Actionable Recommendations (if any) */}
               {foodPlanResponse.recommendations.length > 0 && (
@@ -1185,7 +1303,7 @@ export const FoodPlanningPage: React.FC = () => {
             {isExplainOpen && (
               <div className="mt-4 space-y-4">
                 <p className="text-xs text-slate-500">
-                  These estimates are based on your event size ({foodPlanResponse.expected_attendees} attendees), your selected meal schedule, and verified reference benchmarks or quotes.
+                  These estimates are based on your event size ({foodPlanResponse.expected_attendees} attendees), your selected meal schedule, and provisional reference benchmarks or quotes requiring confirmation.
                 </p>
 
                 {/* 1. Estimated food servings */}
@@ -1198,19 +1316,41 @@ export const FoodPlanningPage: React.FC = () => {
                     The number of servings needed is calculated from your attendee count and the expected attendance rate for each meal.
                   </p>
 
-                  <div className="bg-white rounded-xl p-3 border border-slate-200/80 space-y-1.5">
+                  <div className="bg-white rounded-xl p-3 border border-slate-200/80 space-y-2">
                     {foodPlanResponse.meal_plans.map((meal, idx) => {
                       const attendees = meal.attendee_count;
                       const partRate = meal.participation_rate_used != null ? Number(meal.participation_rate_used) : null;
                       const partPct = partRate != null ? Math.round(partRate <= 1 ? partRate * 100 : partRate) : null;
+                      const totalPortions = meal.estimated_servings ?? 0;
+                      const vegPortions = meal.veg_servings ?? 0;
+                      const nonVegPortions = meal.non_veg_servings ?? 0;
+                      const calculatedVegPct = totalPortions > 0 && vegPortions != null
+                        ? Math.round((vegPortions / totalPortions) * 100)
+                        : null;
+
                       return (
-                        <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between text-xs gap-1">
+                        <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between text-xs gap-1 border-b border-slate-100 last:border-b-0 pb-1.5 last:pb-0">
                           <span className="font-semibold text-slate-800">
                             {meal.name || meal.meal_type}
                           </span>
-                          <span className="text-slate-600 font-mono text-[11px]">
-                            {attendees} attendees {partPct != null ? `× ${partPct}% attendance` : ''} = {meal.estimated_servings} portions
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-slate-600 font-mono text-[11px]">
+                              {attendees} attendees {partPct != null ? `× ${partPct}% attendance` : ''} = {totalPortions} portions
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span className="text-emerald-700 font-semibold text-[11px]">
+                              {vegPortions} vegetarian portions
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span className="text-amber-700 font-semibold text-[11px]">
+                              {nonVegPortions} non-vegetarian portions
+                            </span>
+                            {meal.dietary_preference === 'MIXED' && calculatedVegPct != null && (
+                              <span className="text-sky-700 font-medium text-[10px]">
+                                ({calculatedVegPct}% veg ratio)
+                              </span>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
@@ -1223,10 +1363,9 @@ export const FoodPlanningPage: React.FC = () => {
                   )}
 
                   {foodPlanResponse.total_veg_servings != null &&
-                    foodPlanResponse.total_non_veg_servings != null &&
-                    foodPlanResponse.total_non_veg_servings > 0 && (
-                      <p className="text-[11px] text-slate-500">
-                        Dietary split: {foodPlanResponse.total_veg_servings} vegetarian and {foodPlanResponse.total_non_veg_servings} non-vegetarian portions.
+                    foodPlanResponse.total_non_veg_servings != null && (
+                      <p className="text-[11px] text-slate-500 pt-1">
+                        Dietary split: {foodPlanResponse.total_veg_servings} vegetarian portions and {foodPlanResponse.total_non_veg_servings} non-vegetarian portions.
                       </p>
                     )}
                 </div>

@@ -11,12 +11,14 @@ from sqlalchemy.orm import Session
 
 from backend.app.models.event import Event
 from backend.app.models.constraint import Constraint
+from backend.app.planning.cost_engine.schemas import CostBreakdownItem
 from backend.app.planning.orchestrator.planner import planning_orchestrator
 from backend.app.planning.orchestrator.schemas import (
     PlanningRequest,
     PlanningResponse,
 )
 from backend.app.schemas.constraint import ConstraintBase, ConstraintType
+from backend.app.services.cost_service import cost_service
 
 
 class PlanningService:
@@ -56,14 +58,28 @@ class PlanningService:
             for c in db_constraints
         ]
 
-        # 4. Synchronize module contexts with target event_id if provided
+        # 4. Retrieve stored event cost items (shared fixed costs such as venue, AV, logistics)
+        shared_fixed_costs: List[CostBreakdownItem] = []
+        if event.cost_items:
+            for item in event.cost_items:
+                cat_upper = (item.category or "").upper()
+                if cat_upper in ("FOOD", "WASTE", "FOOD_CATERING", "PACKAGING_HYDRATION"):
+                    continue
+                domain_item = cost_service.convert_db_to_domain(
+                    item,
+                    expected_attendees=event.expected_attendees,
+                    duration_days=event.duration_days,
+                )
+                shared_fixed_costs.append(domain_item)
+
+        # 5. Synchronize module contexts with target event_id if provided
         if request.module_context:
             if request.module_context.food and request.module_context.food.event_id != event.id:
                 request.module_context.food.event_id = event.id
             if request.module_context.waste and request.module_context.waste.event_id != event.id:
                 request.module_context.waste.event_id = event.id
 
-        # 5. Delegate execution to Planning Orchestrator
+        # 6. Delegate execution to Planning Orchestrator
         response = planning_orchestrator.plan(
             request=request,
             event_name=event.name,
@@ -72,6 +88,7 @@ class PlanningService:
             budget=budget,
             constraints=stored_constraints,
             db=db,
+            shared_fixed_costs=shared_fixed_costs,
         )
 
         return response

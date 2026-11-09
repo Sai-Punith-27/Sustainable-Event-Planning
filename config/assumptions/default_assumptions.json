@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Baseline Event Planning Reference Assumptions",
+  "description": "Standard documented baseline heuristics and reference benchmarks for sustainable event resource planning.",
+  "assumptions": [
+    {
+      "category": "WASTE",
+      "parameter": "packaging_cup_per_person",
+      "value": "1",
+      "unit": "items/person",
+      "source_type": "REFERENCE",
+      "description": "Standard single-service beverage cup allocation per attendee.",
+      "confidence": 0.85,
+      "reference_notes": "Campus catering baseline: 1 cup per attendee per beverage service (docs/modules/README.md)."
+    },
+    {
+      "category": "WASTE",
+      "parameter": "reusable_ratio_cup",
+      "value": "0.40",
+      "unit": "ratio",
+      "source_type": "REFERENCE",
+      "description": "Baseline reusable washware cup proportion for campus events.",
+      "confidence": 0.80,
+      "reference_notes": "Campus sustainability operations benchmark: 40% reusable drinkware inventory."
+    },
+    {
+      "category": "WASTE",
+      "parameter": "packaging_plate_per_person",
+      "value": "1",
+      "unit": "items/person",
+      "source_type": "REFERENCE",
+      "description": "Standard meal plate allocation per attendee per meal.",
+      "confidence": 0.85,
+      "reference_notes": "Campus catering baseline: 1 plate per attendee per meal."
+    },
+    {
+      "category": "WASTE",
+      "parameter": "reusable_ratio_plate",
+      "value": "0.40",
+      "unit": "ratio",
+      "source_type": "REFERENCE",
+      "description": "Baseline reusable dishware plate proportion for campus events.",
+      "confidence": 0.80,
+      "reference_notes": "Campus sustainability operations benchmark: 40% reusable washware / plates."
+    },
+    {
+      "category": "WASTE",
+      "parameter": "plastic_water_bottle_per_person",
+      "value": "1",
+      "unit": "items/person",
+      "source_type": "REFERENCE",
+      "description": "Baseline plastic water bottle distribution per attendee.",
+      "confidence": 0.85,
+      "reference_notes": "Campus event baseline: 1 water bottle per attendee when bulk refill stations are not specified."
+    },
+    {
+      "category": "FOOD",
+      "parameter": "meal_participation_rate_default",
+      "value": "1.0",
+      "unit": "ratio",
+      "source_type": "REFERENCE",
+      "description": "Default meal participation rate.",
+      "confidence": 0.90,
+      "reference_notes": "Standard full attendee catering participation heuristic."
+    },
+    {
+      "category": "FOOD",
+      "parameter": "meal_cost_per_serving_default",
+      "value": "150.00",
+      "unit": "INR",
+      "source_type": "REFERENCE",
+      "description": "Standard campus catering cost per meal serving.",
+      "confidence": 0.85,
+      "reference_notes": "Campus dining contract base catering rate."
+    },
+    {
+      "category": "FOOD",
+      "parameter": "food_waste_percentage",
+      "value": "0.10",
+      "unit": "ratio",
+      "source_type": "REFERENCE",
+      "description": "Standard catering surplus buffer food waste rate.",
+      "confidence": 0.80,
+      "reference_notes": "Institutional catering overage average."
+    },
+    {
+      "category": "FOOD",
+      "parameter": "food_serving_weight_kg_default",
+      "value": "0.35",
+      "unit": "kg",
+      "source_type": "REFERENCE",
+      "description": "Standard adult meal portion weight.",
+      "confidence": 0.85,
+      "reference_notes": "Dietary guidelines average cooked lunch/dinner portion."
+    }
+  ],
+  "excluded_parameters_rationale": {
+    "other_decorations_per_event": "No defensible universal baseline exists for event decorations (varies from 0 banners for lectures to 50 floral centerpieces for galas). Requires organizer input or event-specific assumption.",
+    "other_containers_per_event": "No defensible universal baseline exists for food containers; arbitrary defaults risk double-counting against packaging plates and plastic items. Requires organizer input or event-specific assumption."
+  }
+}

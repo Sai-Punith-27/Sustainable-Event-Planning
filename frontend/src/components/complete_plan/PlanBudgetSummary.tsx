@@ -6,6 +6,7 @@ import {
   PieChart,
   Coins,
   Receipt,
+  Info,
 } from 'lucide-react';
 import { BudgetSummary as BudgetSummaryType } from '../../types/completePlan';
 import { formatCurrency } from '../../utils/metricFormatting';
@@ -146,6 +147,12 @@ export const PlanBudgetSummary: React.FC<PlanBudgetSummaryProps> = ({ budgetSumm
             Note: {budgetSummary.notes}
           </p>
         )}
+        <div className="flex items-start space-x-2 text-[11px] text-slate-500 pt-2 border-t border-slate-200/50">
+          <Info className="w-3.5 h-3.5 text-slate-400 flex-shrink-0 mt-0.5" />
+          <span>
+            Financial breakdown includes provisional and reference benchmark estimates. Final costs are confirmed upon receipt of supplier quotations and actual invoices.
+          </span>
+        </div>
       </div>
     </div>
   );

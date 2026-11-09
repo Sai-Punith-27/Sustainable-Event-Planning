@@ -190,6 +190,16 @@ export const PlansPage: React.FC = () => {
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
               Please check your constraint parameters and food configuration, or try regenerating.
             </p>
+            {planningResponse?.warnings && planningResponse.warnings.length > 0 && (
+              <div className="mt-4 max-w-lg mx-auto p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-left">
+                <span className="font-bold block mb-1 text-rose-900">Infeasibility Reasons:</span>
+                <ul className="list-disc list-inside space-y-1 text-rose-800">
+                  {planningResponse.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => generatePlans()}

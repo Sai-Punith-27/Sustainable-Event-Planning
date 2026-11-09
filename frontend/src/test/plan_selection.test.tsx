@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BrowserRouter } from 'react-router-dom';
 import { PlansPage } from '../pages/PlansPage';
+import { PlanComparisonPage } from '../pages/PlanComparisonPage';
 import { PlanningWizardProvider } from '../context/PlanningWizardContext';
 import { planningApi } from '../api/planning';
 
@@ -14,7 +15,7 @@ vi.mock('../api/planning', () => ({
 
 describe('PlansPage Plan Selection Workflow', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     sessionStorage.clear();
   });
 
@@ -69,7 +70,7 @@ describe('PlansPage Plan Selection Workflow', () => {
     sessionStorage.setItem('wizard_event', JSON.stringify({ id: 1, name: 'Sustainable College Fest', event_type: 'TECH_FEST', expected_attendees: 150, duration_days: 1 }));
     sessionStorage.setItem('wizard_planning_response', JSON.stringify(mockPlanningResponse));
 
-    (planningApi.selectPlan as any).mockResolvedValueOnce({
+    (planningApi.selectPlan as any).mockResolvedValue({
       success: true,
       persisted: false,
       message: 'Plan selected for this session.',
@@ -100,6 +101,52 @@ describe('PlansPage Plan Selection Workflow', () => {
       expect(planningApi.selectPlan).toHaveBeenCalledWith(1, expect.objectContaining({
         plan_id: 'plan_balanced',
       }));
+    });
+
+    // Confirmation message and link to complete event plan must be presented
+    await waitFor(() => {
+      expect(screen.getByText(/Plan Selection Confirmed/i)).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: /Continue to Complete Event Plan/i }).length).toBeGreaterThan(0);
+    });
+  });
+
+  it('allows plan selection on PlanComparisonPage and exposes navigation to complete plan view', async () => {
+    sessionStorage.setItem(
+      'wizard_event',
+      JSON.stringify({ id: 1, name: 'Sustainable College Fest', event_type: 'TECH_FEST', expected_attendees: 150, duration_days: 1 })
+    );
+    sessionStorage.setItem('wizard_planning_response', JSON.stringify(mockPlanningResponse));
+
+    (planningApi.selectPlan as any).mockResolvedValue({
+      success: true,
+      persisted: false,
+      message: 'Plan selected for this session.',
+      selectedPlan: mockPlanningResponse.plans[0],
+    });
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <PlanComparisonPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    // Click select plan button on the comparison view
+    const selectBtn = screen.getAllByRole('button', { name: /Select Plan/i })[0];
+    fireEvent.click(selectBtn);
+
+    await waitFor(() => {
+      expect(planningApi.selectPlan).toHaveBeenCalledWith(1, expect.objectContaining({
+        plan_id: 'plan_balanced',
+      }));
+    });
+
+    // Should display active selection notification and link to complete plan
+    await waitFor(() => {
+      expect(screen.getByText(/Plan selected for this session/i)).toBeInTheDocument();
+      expect(screen.getAllByRole('link', { name: /Continue to Complete/i }).length).toBeGreaterThan(0);
+      expect(screen.getByText(/Active Selected Plan:/i)).toBeInTheDocument();
     });
   });
 });

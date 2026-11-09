@@ -5,6 +5,7 @@ Master orchestrator generating alternative plans (Budget-Focused, Balanced, Sust
 from decimal import Decimal
 from typing import Any, List, Optional
 
+from backend.app.planning.cost_engine.schemas import CostBreakdownItem
 from backend.app.planning.orchestrator.pipeline import planning_pipeline
 from backend.app.planning.orchestrator.schemas import PlanningRequest, PlanningResponse
 from backend.app.schemas.constraint import ConstraintBase
@@ -28,6 +29,7 @@ class PlanningOrchestrator:
         constraints: Optional[List[ConstraintBase]] = None,
         db: Any = None,
         resolved_assumptions: Any = None,
+        shared_fixed_costs: Optional[List[CostBreakdownItem]] = None,
     ) -> PlanningResponse:
         """
         Executes the planning engine workflow.
@@ -41,6 +43,7 @@ class PlanningOrchestrator:
             constraints=constraints,
             db=db,
             resolved_assumptions=resolved_assumptions,
+            shared_fixed_costs=shared_fixed_costs,
         )
 
 

@@ -73,8 +73,10 @@ def test_api_food_planning_e2e(client):
     assert float(data["cost_summary"]["estimated_total_cost"]) == 32310.00
     assert data["cost_summary"]["cost_status"] == "ESTIMATED"
     assert data["cost_summary"]["pricing_approach"] == "ASSUMPTION_BASED"
-    assert float(data["cost_summary"]["food_budget"]) == 50000.00
-    assert data["cost_summary"]["is_over_budget"] is False
+    assert data["cost_summary"]["food_budget"] is None
+    assert data["cost_summary"]["is_over_budget"] is None
+    assert float(data["cost_summary"]["total_event_budget"]) == 50000.00
+    assert data["cost_summary"]["is_over_event_budget"] is False
 
     # Waste summary
     assert data["waste_summary"]["waste_status"] == "COMPLETE"
@@ -226,13 +228,14 @@ def test_api_food_budget_deficit_recommendation(client):
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
 
-    # 2. Plan food with a known cost of 25,000 (exceeds budget by 15,000)
+    # 2. Plan food with a known cost of 25,000 and allocated food budget of 10,000
     res = client.post(
         "/api/v1/planning/food",
         json={
             "event_id": event_id,
             "meals": [{"meal_type": "LUNCH"}],
             "known_total_cost": "25000.00",
+            "food_budget": "10000.00",
         },
     )
     assert res.status_code == 200
@@ -285,4 +288,314 @@ def test_api_buffer_recommendation_missing_when_assumption_absent(client):
     assert "REC_FOOD_BUFFER_CALIBRATION" not in rec_codes
     assert "REC_FOOD_BUDGET_DEFICIT" not in rec_codes
     assert len(data["recommendations"]) == 0
+
+
+def test_api_food_planning_70k_budget_67500_cost_missing_allocation(client):
+    """
+    Regression test: Event has ₹70,000 total budget. Food cost is ₹67,500.
+    Food category allocation is omitted (None).
+    Verifies that no false food budget deficit is reported, since ₹67,500 <= ₹70,000.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Sustainability Summit",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 200,
+            "duration_days": 1,
+            "budget": {
+                "total_budget": "70000.00",
+                "currency": "INR",
+            },
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [{"meal_type": "LUNCH"}],
+            "known_total_cost": "67500.00",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    cost_summary = data["cost_summary"]
+
+    assert cost_summary["food_budget"] is None
+    assert cost_summary["is_over_budget"] is None
+    assert cost_summary["variance_amount"] is None
+    assert float(cost_summary["total_event_budget"]) == 70000.00
+    assert cost_summary["is_over_event_budget"] is False
+    assert float(cost_summary["event_budget_variance"]) == -2500.00
+
+    rec_codes = [r["code"] for r in data["recommendations"]]
+    assert "REC_FOOD_BUDGET_DEFICIT" not in rec_codes
+    assert "REC_FOOD_EVENT_BUDGET_DEFICIT" not in rec_codes
+    assert not any("budget exceeded" in w.lower() for w in data["warnings"])
+
+
+def test_api_food_planning_70k_budget_67500_cost_explicit_50k_allocation(client):
+    """
+    Regression test: Event has ₹70,000 total budget. Food cost is ₹67,500.
+    Organizer explicitly specifies a ₹50,000 food allocation.
+    Verifies that a food category deficit of ₹17,500 is accurately flagged,
+    distinguishing the food budget from the overall event budget.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Tech Expo",
+            "event_type": "TECH_FEST",
+            "expected_attendees": 250,
+            "duration_days": 1,
+            "budget": {
+                "total_budget": "70000.00",
+                "currency": "INR",
+            },
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [{"meal_type": "LUNCH"}],
+            "known_total_cost": "67500.00",
+            "food_budget": "50000.00",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    cost_summary = data["cost_summary"]
+
+    assert float(cost_summary["food_budget"]) == 50000.00
+    assert cost_summary["is_over_budget"] is True
+    assert float(cost_summary["variance_amount"]) == 17500.00
+    assert float(cost_summary["total_event_budget"]) == 70000.00
+    assert cost_summary["is_over_event_budget"] is False
+    assert float(cost_summary["event_budget_variance"]) == -2500.00
+
+    rec_codes = [r["code"] for r in data["recommendations"]]
+    assert "REC_FOOD_BUDGET_DEFICIT" in rec_codes
+    assert "REC_FOOD_EVENT_BUDGET_DEFICIT" not in rec_codes
+
+    deficit_rec = next(r for r in data["recommendations"] if r["code"] == "REC_FOOD_BUDGET_DEFICIT")
+    assert "allocated food budget of ₹50,000.00 by ₹17,500.00" in deficit_rec["description"]
+    assert any("Food budget exceeded" in w for w in data["warnings"])
+    assert not any("Total event budget exceeded" in w for w in data["warnings"])
+
+
+def test_api_food_planning_cost_exceeds_total_event_budget(client):
+    """
+    Regression test: Event has ₹70,000 total budget. Food cost is ₹75,000.
+    Verifies that the system detects food alone exceeding the total event budget.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Grand Symposium",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 300,
+            "duration_days": 1,
+            "budget": {
+                "total_budget": "70000.00",
+                "currency": "INR",
+            },
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [{"meal_type": "LUNCH"}],
+            "known_total_cost": "75000.00",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    cost_summary = data["cost_summary"]
+
+    assert cost_summary["food_budget"] is None
+    assert float(cost_summary["total_event_budget"]) == 70000.00
+    assert cost_summary["is_over_event_budget"] is True
+    assert float(cost_summary["event_budget_variance"]) == 5000.00
+
+    rec_codes = [r["code"] for r in data["recommendations"]]
+    assert "REC_FOOD_EVENT_BUDGET_DEFICIT" in rec_codes
+    assert any("Total event budget exceeded" in w for w in data["warnings"])
+
+
+# =========================================================================
+# Regression Tests: Dietary Preference API Verification (Phase 2 Critical Fix)
+# =========================================================================
+
+def test_api_food_planning_vegetarian_only_240_servings(client):
+    """API test: Selecting VEGETARIAN with 240 attendees yields 240 veg, 0 non-veg."""
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Eco Summit 240",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 240,
+            "duration_days": 1,
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [
+                {
+                    "meal_type": "LUNCH",
+                    "user_participation_rate": 1.0,
+                    # dietary_preference omitted -> inherits global
+                }
+            ],
+            "default_dietary_preference": "VEGETARIAN",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_estimated_servings"] == 240
+    assert data["total_veg_servings"] == 240
+    assert data["total_non_veg_servings"] == 0
+    assert data["meal_plans"][0]["dietary_preference"] == "VEGETARIAN"
+    assert data["meal_plans"][0]["veg_servings"] == 240
+    assert data["meal_plans"][0]["non_veg_servings"] == 0
+
+
+def test_api_food_planning_non_vegetarian_only_240_servings(client):
+    """API test: Selecting NON_VEGETARIAN with 240 attendees yields 0 veg, 240 non-veg."""
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Annual Gala 240",
+            "event_type": "GALA",
+            "expected_attendees": 240,
+            "duration_days": 1,
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [
+                {
+                    "meal_type": "DINNER",
+                    "user_participation_rate": 1.0,
+                }
+            ],
+            "default_dietary_preference": "NON_VEGETARIAN",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_estimated_servings"] == 240
+    assert data["total_veg_servings"] == 0
+    assert data["total_non_veg_servings"] == 240
+    assert data["meal_plans"][0]["dietary_preference"] == "NON_VEGETARIAN"
+    assert data["meal_plans"][0]["veg_servings"] == 0
+    assert data["meal_plans"][0]["non_veg_servings"] == 240
+
+
+def test_api_food_planning_mixed_85_percent_240_servings(client):
+    """API test: MIXED mode with 85% veg ratio yields 204 veg and 36 non-veg."""
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Mixed Dining Summit",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 240,
+            "duration_days": 1,
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [
+                {
+                    "meal_type": "LUNCH",
+                    "user_participation_rate": 1.0,
+                }
+            ],
+            "default_dietary_preference": "MIXED",
+            "vegetarian_ratio": 0.85,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_estimated_servings"] == 240
+    assert data["total_veg_servings"] == 204
+    assert data["total_non_veg_servings"] == 36
+    assert data["total_veg_servings"] + data["total_non_veg_servings"] == 240
+
+
+def test_api_food_planning_per_meal_override_precedence(client):
+    """API test: Explicit per-meal override takes precedence over global default."""
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Multi-Meal Conference",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 120,
+            "duration_days": 1,
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    res = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [
+                {
+                    "meal_type": "LUNCH",
+                    "user_participation_rate": 1.0,
+                    # Inherits VEGETARIAN
+                },
+                {
+                    "meal_type": "DINNER",
+                    "user_participation_rate": 1.0,
+                    "dietary_preference": "NON_VEGETARIAN",  # Explicit override
+                },
+            ],
+            "default_dietary_preference": "VEGETARIAN",
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_estimated_servings"] == 240
+    assert data["total_veg_servings"] == 120
+    assert data["total_non_veg_servings"] == 120
+
+    m1 = data["meal_plans"][0]
+    assert m1["dietary_preference"] == "VEGETARIAN"
+    assert m1["veg_servings"] == 120
+    assert m1["non_veg_servings"] == 0
+
+    m2 = data["meal_plans"][1]
+    assert m2["dietary_preference"] == "NON_VEGETARIAN"
+    assert m2["veg_servings"] == 0
+    assert m2["non_veg_servings"] == 120
+
+
 

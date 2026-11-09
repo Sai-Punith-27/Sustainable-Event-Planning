@@ -49,6 +49,7 @@ class FoodModuleEvaluator(ModuleEvaluator):
                 expected_attendees=attendees,
                 resolved_assumptions=resolved_assumptions,
                 constraints=[c.model_dump() if hasattr(c, "model_dump") else c for c in constraints],
+                total_event_budget=getattr(context, "budget", None),
             )
 
         # 2. Extract measurable metrics
@@ -111,6 +112,7 @@ class FoodModuleEvaluator(ModuleEvaluator):
             sustainability_indicators=indicators,
             assumptions_used=food_response.assumptions_used,
             missing_assumptions=food_response.missing_assumptions,
+            warnings=food_response.warnings,
             raw_response=food_response,
         )
 

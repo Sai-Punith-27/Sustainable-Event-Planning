@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import List, Optional
 from sqlalchemy.orm import Session
 
@@ -45,6 +46,27 @@ class EventService:
     def list_events(db: Session, skip: int = 0, limit: int = 100) -> List[Event]:
         """Lists events with pagination offsets."""
         return db.query(Event).offset(skip).limit(limit).all()
+
+    @staticmethod
+    def update_event_budget(
+        db: Session, event_id: int, total_budget: Decimal, currency: str = "INR"
+    ) -> Optional[Event]:
+        """Updates or assigns the event's budget ceiling."""
+        event = db.query(Event).filter(Event.id == event_id).first()
+        if not event:
+            return None
+        if event.budget:
+            event.budget.total_budget = total_budget
+            event.budget.currency = currency
+        else:
+            budget = Budget(
+                total_budget=total_budget,
+                currency=currency,
+            )
+            event.budget = budget
+        db.commit()
+        db.refresh(event)
+        return event
 
 
 event_service = EventService()
