@@ -1,1 +1,0 @@
-"""Carbon footprint accounting submodule."""

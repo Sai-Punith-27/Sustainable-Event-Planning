@@ -187,7 +187,7 @@ SOFTWARE.
 A modular, scalable, software-only system designed to help college event organizers plan sustainable events within a given budget with ₹0 initial cost.
 
 ## 🌟 Core Philosophy
-- **Modular Monolith**: Extensible domain modules (Food, Waste, Water, Energy, Materials, Transport, Venue, Vendors, Carbon).
+- **Modular Monolith**: Extensible domain modules (Food, Waste, Water, Energy, Materials, Transport, Venue, Vendors).
 - **Core First, AI/ML Optional**: The deterministic planning engine, cost calculator, and sustainability scoring run independently without mandatory external AI services.
 - **Cost-Free Development**: Built strictly with open-source tools (FastAPI, React, PostgreSQL, OpenStreetMap, Vitest/Pytest).
 
@@ -374,12 +374,6 @@ CORS policies, and lifecycle event handlers.
     "backend/app/planning/modules/vendors/rules.py": '"""Vendor sustainability criteria and budget fitting rules."""\n',
     "backend/app/planning/modules/vendors/schemas.py": '"""Data schemas specific to vendor matching."""\n',
 
-    # Carbon Module
-    "backend/app/planning/modules/carbon/__init__.py": '"""Carbon footprint accounting submodule."""\n',
-    "backend/app/planning/modules/carbon/calculator.py": '"""Calculates estimated CO2 emissions across all planning domains."""\n',
-    "backend/app/planning/modules/carbon/factors.py": '"""Emission factors and reference coefficient tables."""\n',
-    "backend/app/planning/modules/carbon/schemas.py": '"""Data schemas specific to carbon footprint estimation."""\n',
-
     # Cost Engine
     "backend/app/planning/cost_engine/__init__.py": '"""Cost engine: aggregates costs, computes per-person/total budgets."""\n',
     "backend/app/planning/cost_engine/calculator.py": '"""Computes line-item and aggregate event costs."""\n',
@@ -458,7 +452,7 @@ This directory contains database migrations, seed data, and schema definitions f
 
 ## Structure
 - `migrations/`: Alembic / SQL database migration scripts.
-- `seed/`: Seed scripts for initial reference tables (event types, emission factors, default assumptions).
+- `seed/`: Seed scripts for initial reference tables (event types, sustainability metrics, default assumptions).
 
 ## Usage
 - Run migrations using your migration tool (e.g., Alembic).
@@ -499,7 +493,7 @@ Welcome to the documentation for the **AI-Based Sustainable Event Planning Assis
     "docs/architecture/README.md": "# System Architecture\n\nModular Monolith architecture documentation.\n",
     "docs/api/README.md": "# API Specification\n\nREST API endpoints specifications and contracts.\n",
     "docs/planning/README.md": "# Planning Engine\n\nOrchestrator, pipeline, cost engine, and constraint engine documentation.\n",
-    "docs/modules/README.md": "# Domain Planning Modules\n\nDocumentation for Food, Waste, Water, Energy, Materials, Transport, Venue, Vendors, and Carbon modules.\n",
+    "docs/modules/README.md": "# Domain Planning Modules\n\nDocumentation for Food, Waste, Water, Energy, Materials, Transport, Venue, and Vendors modules.\n",
     "docs/ai/README.md": "# AI System Design\n\nOptional, modular AI assistant and NLP design without paid API lock-in.\n",
     "docs/ml/README.md": "# Machine Learning Design\n\nAttendance prediction and cost estimation with scikit-learn.\n",
     "docs/database/README.md": "# Database Design\n\nPostgreSQL relational schema and entity relationships.\n",
@@ -513,7 +507,7 @@ Welcome to the documentation for the **AI-Based Sustainable Event Planning Assis
 
     # Config Structure
     "config/assumptions/README.md": "# Baseline Assumptions\n\nDefault assumptions for attendee behavior, portion sizes, and resource consumption.\n",
-    "config/sustainability/README.md": "# Sustainability Factors\n\nEmission factors, waste metrics, and green scoring weights.\n",
+    "config/sustainability/README.md": "# Sustainability Factors\n\nResource metrics, waste benchmarks, and green scoring weights.\n",
     "config/planning/README.md": "# Planning Defaults\n\nDefault parameters for event types (Tech Fest, Hackathon, Cultural Fest, etc.).\n",
 
     # GitHub Actions Workflows

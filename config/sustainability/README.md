@@ -1,3 +1,3 @@
 # Sustainability Factors
 
-Emission factors, waste metrics, and green scoring weights.
+Resource metrics, waste benchmarks, and green scoring weights.

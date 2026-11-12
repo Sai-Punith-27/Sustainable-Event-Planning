@@ -1,6 +1,6 @@
 """
 Clean, extensible module evaluation interface.
-Defines the contract for domain modules (Food, Waste, future Energy, Carbon, etc.)
+Defines the contract for domain modules (Food, Waste, future Energy, Materials, etc.)
 to evaluate candidate configurations without coupling the Planning Engine to domain calculations.
 """
 
@@ -29,7 +29,7 @@ class ModuleEvaluationResult(BaseModel):
 class ModuleEvaluator(ABC):
     """
     Abstract evaluation adapter for a domain planning module.
-    Future modules (Energy, Materials, Transport, Venue, Carbon) will implement this contract.
+    Future modules (Energy, Materials, Transport, Venue) will implement this contract.
     """
 
     @property

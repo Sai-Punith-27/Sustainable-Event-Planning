@@ -156,9 +156,8 @@ Plan selection is an explicit, intentional organizer decision:
 The following modules are strictly deferred to future project phases and have no frontend mockups or fake implementations:
 - **Paper Waste:** Waitlisted.
 - **Energy Module:** Power grids, generators, lighting loads.
-- **Transport Module:** Commute emissions, shuttle routes, vehicle fleets.
+- **Transport Module:** Shuttle routes, vehicle fleets.
 - **Venue Module:** Room thermal models, capacity optimizations.
-- **Carbon Calculations:** Scope 1, 2, 3 carbon accounting.
 - **Sensors / IoT / Water Waste:** Hardware monitoring and smart bin telemetry.
 - **Vendor Marketplace:** B2B supplier contracting.
 - **Machine Learning / External AI APIs:** Live LLM chat agents or OR-Tools solvers.

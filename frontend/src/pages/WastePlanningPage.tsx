@@ -26,6 +26,11 @@ import {
   OtherWasteItemInput,
 } from '../types/waste';
 import { wasteApi } from '../api/waste';
+import { BasicSuggestionBanner } from '../components/recommendations/BasicSuggestionBanner';
+import { ActionConfirmationModal } from '../components/recommendations/ActionConfirmationModal';
+import { RecommendationCenterDrawer } from '../components/recommendations/RecommendationCenterDrawer';
+import { recommendationsApi } from '../api/recommendations';
+import { BasicSuggestion, DetailedRecommendation, ProposedActionPayload } from '../types/recommendations';
 
 // Human-readable labels for backend assumption parameters
 const PARAMETER_LABEL_MAP: Record<string, string> = {
@@ -151,6 +156,67 @@ export const WastePlanningPage: React.FC = () => {
   const [isEstimating, setIsEstimating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  // Recommendations State (Milestone 3.1)
+  const [suggestions, setSuggestions] = useState<BasicSuggestion[]>([]);
+  const [allRecommendations, setAllRecommendations] = useState<DetailedRecommendation[]>([]);
+  const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
+  const [modalAction, setModalAction] = useState<ProposedActionPayload | null>(null);
+  const [modalRecId, setModalRecId] = useState<string>('');
+  const [modalTitle, setModalTitle] = useState<string>('');
+
+  const fetchRecommendations = () => {
+    if (wasteConfig.packaging_items.length > 0 || wasteConfig.plastic_items.length > 0) {
+      recommendationsApi
+        .getSuggestions({
+          event_id: event?.id || 1,
+          current_step: 'WASTE',
+          module_context: {
+            waste: {
+              event_id: event?.id || 1,
+              attendee_count: event?.expected_attendees || 100,
+              packaging_items: wasteConfig.packaging_items,
+              plastic_items: wasteConfig.plastic_items,
+              other_waste_items: wasteConfig.other_waste_items,
+            },
+          },
+        })
+        .then((res) => setSuggestions(res.suggestions))
+        .catch(() => {});
+
+      recommendationsApi
+        .getAudit({
+          event_id: event?.id || 1,
+          planning_request: {
+            event_id: event?.id || 1,
+            module_context: {
+              waste: {
+                event_id: event?.id || 1,
+                attendee_count: event?.expected_attendees || 100,
+                packaging_items: wasteConfig.packaging_items,
+                plastic_items: wasteConfig.plastic_items,
+                other_waste_items: wasteConfig.other_waste_items,
+              },
+            },
+          },
+        })
+        .then((res) => setAllRecommendations(res.recommendations))
+        .catch(() => {});
+    } else {
+      setSuggestions([]);
+      setAllRecommendations([]);
+    }
+  };
+
+  useEffect(() => {
+    fetchRecommendations();
+  }, [wasteConfig.packaging_items, wasteConfig.plastic_items, wasteConfig.other_waste_items, event]);
+
+  const handleOpenReviewModal = (action: ProposedActionPayload, recOrSugg: { id: string; title: string }) => {
+    setModalAction(action);
+    setModalRecId(recOrSugg.id);
+    setModalTitle(recOrSugg.title);
+  };
 
   // Load event if needed
   useEffect(() => {
@@ -279,18 +345,41 @@ export const WastePlanningPage: React.FC = () => {
 
       <div className="bg-white rounded-3xl border border-slate-200/90 shadow-sm p-6 sm:p-10 space-y-8">
         {/* Step Header */}
-        <div className="border-b border-slate-100 pb-6">
-          <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-bold tracking-wide uppercase mb-3 border border-emerald-200">
-            <Trash2 className="w-3.5 h-3.5 text-emerald-600" />
-            <span>Step 5 of 6 • Waste Planning</span>
+        <div className="border-b border-slate-100 pb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-bold tracking-wide uppercase mb-3 border border-emerald-200">
+              <Trash2 className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Step 5 of 6 • Waste Planning</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+              Let's reduce event waste
+            </h1>
+            <p className="text-slate-600 text-sm sm:text-base mt-2 max-w-2xl">
+              Estimate the waste your event may generate and find simple ways to reduce it.
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            Let's reduce event waste
-          </h1>
-          <p className="text-slate-600 text-sm sm:text-base mt-2 max-w-2xl">
-            Estimate the waste your event may generate and find simple ways to reduce it.
-          </p>
+
+          {allRecommendations.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setIsDrawerOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-bold shadow-sm transition-all self-start sm:self-center"
+            >
+              <Sparkles className="w-4 h-4 text-emerald-600" />
+              Recommendation Center
+              <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                {allRecommendations.length}
+              </span>
+            </button>
+          )}
         </div>
+
+        {/* Basic Suggestion Banner (Milestone 3.1) */}
+        <BasicSuggestionBanner
+          suggestions={suggestions}
+          onReviewAction={handleOpenReviewModal}
+          onOpenDrawer={() => setIsDrawerOpen(true)}
+        />
 
         {/* Error / Validation Alerts */}
         {error && (
@@ -797,6 +886,30 @@ export const WastePlanningPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Recommendation Center Drawer & Confirmation Modal (Milestone 3.1) */}
+      <RecommendationCenterDrawer
+        isOpen={isDrawerOpen}
+        onClose={() => setIsDrawerOpen(false)}
+        recommendations={allRecommendations}
+        onReviewAction={(act, rec) => {
+          setIsDrawerOpen(false);
+          handleOpenReviewModal(act, rec);
+        }}
+      />
+
+      <ActionConfirmationModal
+        isOpen={!!modalAction}
+        onClose={() => {
+          setModalAction(null);
+          setModalRecId('');
+          setModalTitle('');
+          fetchRecommendations();
+        }}
+        action={modalAction}
+        recommendationId={modalRecId}
+        recommendationTitle={modalTitle}
+      />
     </div>
   );
 };

@@ -3,7 +3,7 @@
 A modular, scalable, software-only system designed to help college event organizers plan sustainable events within a given budget with ₹0 initial cost.
 
 ## 🌟 Core Philosophy
-- **Modular Monolith**: Extensible domain modules (Food, Waste, Water, Energy, Materials, Transport, Venue, Vendors, Carbon).
+- **Modular Monolith**: Extensible domain modules (Food, Waste, Water, Energy, Materials, Transport, Venue, Vendors).
 - **Core First, AI/ML Optional**: The deterministic planning engine, cost calculator, and sustainability scoring run independently without mandatory external AI services.
 - **Cost-Free Development**: Built strictly with open-source tools (FastAPI, React, PostgreSQL, OpenStreetMap, Vitest/Pytest).
 
@@ -87,7 +87,7 @@ ESC PROJECT/
 - Pure calculation engine (`WasteCalculator`), rule-based recommendations (`WasteRulesEngine`), orchestrator (`WastePlanningService`), and `POST /api/v1/planning/waste` API endpoint
 - **Paper Waste explicitly WAITLISTED** for future phases
 - Complete automated test suite passing (73 total tests passing)
-- Future domain modules (Water, Energy, Transport, Venue, Vendors, Carbon, Orchestrator) reserved for subsequent phases
+- Future domain modules (Water, Energy, Transport, Venue, Vendors, Orchestrator) reserved for subsequent phases
 
 ---
 

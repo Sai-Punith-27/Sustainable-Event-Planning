@@ -78,7 +78,7 @@ Planning Service (plan_service.py)
       ↓
 Planning Orchestrator (planner.py)
       ↓
-Domain Planning Modules (Food, Waste, Water, Energy, Transport, Venue, Carbon)
+Domain Planning Modules (Food, Waste, Water, Energy, Transport, Venue)
       ↓
 Cost / Constraint / Assumption Engines
       ↓

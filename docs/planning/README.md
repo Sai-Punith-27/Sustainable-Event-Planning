@@ -6,7 +6,7 @@ The Planning Engine is the deterministic core of the **AI-Based Sustainable Even
 
 ## 🧠 Phase 2A: Assumption Engine
 
-The **Assumption Engine** (`backend/app/planning/assumption_engine/`) serves as the foundational parameter provider for all future domain calculators (Food, Waste, Water, Energy, Materials, Transport, Venue, Carbon, and Cost Estimation).
+The **Assumption Engine** (`backend/app/planning/assumption_engine/`) serves as the foundational parameter provider for all future domain calculators (Food, Waste, Water, Energy, Materials, Transport, Venue, and Cost Estimation).
 
 ### Core Philosophy
 1. **An assumption is NOT an actual measurement**:
@@ -213,7 +213,7 @@ Every plan provides concrete explanations comparing it to other alternatives (e.
 
 ### Future Extensions
 - **Phase 3B**: OR-Tools formal multi-objective Pareto optimization.
-- **Phase 4**: Future domain modules (Energy, Materials, Transport, Venue, Carbon, Vendors).
+- **Phase 4**: Future domain modules (Energy, Materials, Transport, Venue, Vendors).
 - **Phase 5**: Machine Learning prediction of attendance attrition and waste generation.
 
 ### Explicitly Out of Scope

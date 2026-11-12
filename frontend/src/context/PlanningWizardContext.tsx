@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import {
   EventResponse,
   ConstraintBase,
@@ -20,6 +20,9 @@ import {
 } from '../types';
 import { eventsApi } from '../api/events';
 import { planningApi, PlanSelectionResult } from '../api/planning';
+import { foodApi } from '../api/food';
+import { wasteApi } from '../api/waste';
+import { ProposedActionPayload, RecommendationDecisionRecord } from '../types/recommendations';
 
 export interface FoodConfigState {
   meals: MealInput[];
@@ -97,6 +100,14 @@ interface PlanningWizardContextType {
   timingConfig: { eventDate: string; startTime: string; endTime: string };
   setTimingConfig: React.Dispatch<React.SetStateAction<{ eventDate: string; startTime: string; endTime: string }>>;
 
+  // Recommendations (Milestone 3.1)
+  recommendationDecisions: Record<string, RecommendationDecisionRecord>;
+  applyRecommendationAction: (action: ProposedActionPayload, recommendationId: string) => Promise<boolean>;
+  dismissRecommendation: (recommendationId: string) => void;
+  restoreRecommendation: (recommendationId: string) => void;
+  isApplyingRecommendation?: boolean;
+  planningStateVersion?: number;
+
   // Reset
   resetWizard: () => void;
 }
@@ -164,7 +175,13 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
     return saved ? JSON.parse(saved) : [];
   });
 
-  const [foodConfig, setFoodConfig] = useState<FoodConfigState>(() => {
+  // Concurrency & snapshot version tracking
+  const [planningStateVersion, setPlanningStateVersion] = useState<number>(1);
+  const planningStateVersionRef = useRef<number>(1);
+  const isApplyingActionRef = useRef<boolean>(false);
+  const [isApplyingRecommendation, setIsApplyingRecommendation] = useState<boolean>(false);
+
+  const [foodConfig, setFoodConfigState] = useState<FoodConfigState>(() => {
     const saved = sessionStorage.getItem('wizard_food_config');
     return saved ? { ...defaultFoodConfig, ...JSON.parse(saved) } : defaultFoodConfig;
   });
@@ -174,10 +191,29 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
     return saved ? JSON.parse(saved) : null;
   });
 
-  const [wasteConfig, setWasteConfig] = useState<WasteConfigState>(() => {
+  const [wasteConfig, setWasteConfigState] = useState<WasteConfigState>(() => {
     const saved = sessionStorage.getItem('wizard_waste_config');
     return saved ? JSON.parse(saved) : defaultWasteConfig;
   });
+
+  // Wrapped setters that increment planningStateVersion on any configuration mutation
+  const setFoodConfig: React.Dispatch<React.SetStateAction<FoodConfigState>> = useCallback(
+    (action) => {
+      planningStateVersionRef.current += 1;
+      setPlanningStateVersion(planningStateVersionRef.current);
+      setFoodConfigState(action);
+    },
+    []
+  );
+
+  const setWasteConfig: React.Dispatch<React.SetStateAction<WasteConfigState>> = useCallback(
+    (action) => {
+      planningStateVersionRef.current += 1;
+      setPlanningStateVersion(planningStateVersionRef.current);
+      setWasteConfigState(action);
+    },
+    []
+  );
 
   const [wastePlanResponse, setWastePlanResponse] = useState<WastePlanResponse | null>(() => {
     const saved = sessionStorage.getItem('wizard_waste_plan_response');
@@ -204,8 +240,25 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
     return saved ? JSON.parse(saved) : { eventDate: '', startTime: '09:00', endTime: '17:00' };
   });
 
+  const [recommendationDecisions, setRecommendationDecisions] = useState<Record<string, RecommendationDecisionRecord>>(() => {
+    try {
+      const saved = sessionStorage.getItem('wizard_recommendation_decisions');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('wizard_recommendation_decisions', JSON.stringify(recommendationDecisions));
+    } catch {
+      // ignore
+    }
+  }, [recommendationDecisions]);
 
   // Sync to session storage to survive refreshes
   useEffect(() => {
@@ -484,19 +537,283 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
     return result;
   };
 
+  const dismissRecommendation = (recommendationId: string) => {
+    setRecommendationDecisions((prev) => ({
+      ...prev,
+      [recommendationId]: {
+        recommendation_id: recommendationId,
+        decision: 'REJECTED',
+        outcome: 'PENDING',
+        applied_at: new Date().toISOString(),
+      },
+    }));
+  };
+
+  const restoreRecommendation = (recommendationId: string) => {
+    setRecommendationDecisions((prev) => {
+      const copy = { ...prev };
+      delete copy[recommendationId];
+      return copy;
+    });
+  };
+
+  const applyRecommendationAction = async (
+    action: ProposedActionPayload,
+    recommendationId: string,
+    customizedValue?: any
+  ): Promise<boolean> => {
+    // 1. Single-flight guard: prevent simultaneous action applications
+    if (isApplyingActionRef.current) {
+      setRecommendationDecisions((prev) => ({
+        ...prev,
+        [recommendationId]: {
+          recommendation_id: recommendationId,
+          decision: customizedValue ? 'MODIFIED' : 'ACCEPTED',
+          outcome: 'APPLY_FAILED',
+          error_message: 'Another recommendation action is currently being applied. Please wait.',
+          applied_at: new Date().toISOString(),
+          customized_value: customizedValue,
+        },
+      }));
+      return false;
+    }
+
+    // 2. Validate the action syntax
+    if (!action || !action.action_type) {
+      setRecommendationDecisions((prev) => ({
+        ...prev,
+        [recommendationId]: {
+          recommendation_id: recommendationId,
+          decision: customizedValue ? 'MODIFIED' : 'ACCEPTED',
+          outcome: 'APPLY_FAILED',
+          error_message: 'Invalid action payload.',
+          applied_at: new Date().toISOString(),
+        },
+      }));
+      return false;
+    }
+
+    // Acquire the mutex guard
+    isApplyingActionRef.current = true;
+    setIsApplyingRecommendation(true);
+
+    try {
+      // 3. Capture baseline planning state version & clone current state
+      const snapshotVersion = planningStateVersionRef.current;
+      const clonedFoodConfig: FoodConfigState = JSON.parse(JSON.stringify(foodConfig));
+      const clonedWasteConfig: WasteConfigState = JSON.parse(JSON.stringify(wasteConfig));
+
+      // 4. Apply proposed action to the clone (with stale-state validation)
+      switch (action.action_type) {
+        case 'SET_MEAL_PARTICIPATION_RATE': {
+          if (action.meal_index < 0 || action.meal_index >= clonedFoodConfig.meals.length) {
+            throw new Error(`Meal index ${action.meal_index} is out of bounds.`);
+          }
+          const currentMeal = clonedFoodConfig.meals[action.meal_index];
+          const currentLiveRate = Number(currentMeal.user_participation_rate ?? 1.0);
+          if (action.current_rate !== undefined && Math.abs(currentLiveRate - Number(action.current_rate)) > 0.001) {
+            throw new Error(
+              `Stale state detected: Meal participation was modified in wizard (current: ${currentLiveRate}, expected: ${action.current_rate}). Please refresh.`
+            );
+          }
+          const rateNum = Number(action.proposed_rate);
+          if (isNaN(rateNum) || rateNum < 0.05 || rateNum > 1.0) {
+            throw new Error(
+              `Proposed participation rate must be between 5% and 100%. Received: ${action.proposed_rate}`
+            );
+          }
+          clonedFoodConfig.meals[action.meal_index].user_participation_rate = rateNum;
+          break;
+        }
+
+        case 'SET_VEGETARIAN_RATIO': {
+          if (clonedFoodConfig.default_dietary_preference !== 'MIXED') {
+            throw new Error(
+              `Vegetarian ratio can only be adjusted when dietary preference is MIXED. Current mode is ${clonedFoodConfig.default_dietary_preference}.`
+            );
+          }
+          const currentLiveRatio = Number(clonedFoodConfig.vegetarian_ratio ?? 0.7);
+          if (action.current_ratio !== undefined && Math.abs(currentLiveRatio - Number(action.current_ratio)) > 0.001) {
+            throw new Error(
+              `Stale state detected: Vegetarian ratio was modified in wizard (current: ${currentLiveRatio}, expected: ${action.current_ratio}). Please refresh.`
+            );
+          }
+          const ratioNum = Number(action.proposed_ratio);
+          if (isNaN(ratioNum) || ratioNum < 0.0 || ratioNum > 1.0) {
+            throw new Error(
+              `Proposed vegetarian ratio must be between 0% and 100%. Received: ${action.proposed_ratio}`
+            );
+          }
+          clonedFoodConfig.vegetarian_ratio = String(ratioNum);
+          break;
+        }
+
+        case 'TOGGLE_PACKAGING_REUSABLE': {
+          if (action.item_index < 0 || action.item_index >= clonedWasteConfig.packaging_items.length) {
+            throw new Error(`Packaging item index ${action.item_index} is out of bounds.`);
+          }
+          const targetItem = clonedWasteConfig.packaging_items[action.item_index];
+          const currentLiveReusable = Number(targetItem.user_reusable_quantity ?? 0);
+          if (
+            action.current_reusable_quantity !== undefined &&
+            Math.abs(currentLiveReusable - Number(action.current_reusable_quantity)) > 0.001
+          ) {
+            throw new Error(
+              `Stale state detected: Packaging item quantities were modified in wizard. Please refresh.`
+            );
+          }
+          targetItem.user_reusable_quantity = action.proposed_reusable_quantity;
+          targetItem.user_single_use_quantity = action.proposed_single_use_quantity;
+          break;
+        }
+
+        case 'UPDATE_FOOD_BUDGET': {
+          const currentLiveBudget = Number(clonedFoodConfig.food_budget ?? 0);
+          if (
+            action.current_budget !== undefined &&
+            Math.abs(currentLiveBudget - Number(action.current_budget)) > 0.01
+          ) {
+            throw new Error(
+              `Stale state detected: Food budget was modified in wizard (current: ₹${currentLiveBudget}, expected: ₹${action.current_budget}). Please refresh.`
+            );
+          }
+          const budgetNum = Number(action.proposed_budget);
+          if (isNaN(budgetNum) || budgetNum < 0) {
+            throw new Error(`Proposed food budget must be non-negative. Received: ${action.proposed_budget}`);
+          }
+          clonedFoodConfig.food_budget = String(action.proposed_budget);
+          clonedFoodConfig.budgetMode = 'ENTER';
+          break;
+        }
+
+        default:
+          throw new Error(`Unsupported action type: ${(action as any).action_type}`);
+      }
+
+      // 5. Run required calculation against proposed state WITHOUT mutating live state
+      let calculatedFoodResponse: FoodPlanResponse | null = null;
+      let calculatedWasteResponse: WastePlanResponse | null = null;
+
+      if (
+        action.action_type === 'SET_MEAL_PARTICIPATION_RATE' ||
+        action.action_type === 'SET_VEGETARIAN_RATIO' ||
+        action.action_type === 'UPDATE_FOOD_BUDGET'
+      ) {
+        const eventId = event?.id || 1;
+        const foodReq = {
+          event_id: eventId,
+          meals: clonedFoodConfig.meals,
+          default_dietary_preference: clonedFoodConfig.default_dietary_preference,
+          vegetarian_ratio:
+            clonedFoodConfig.default_dietary_preference === 'MIXED' && clonedFoodConfig.vegetarian_ratio
+              ? Number(clonedFoodConfig.vegetarian_ratio)
+              : undefined,
+          food_budget: clonedFoodConfig.food_budget ? Number(clonedFoodConfig.food_budget) : undefined,
+        };
+        // Isolated calculation on clone
+        calculatedFoodResponse = await foodApi.planFood(foodReq);
+
+        // Validate the calculation result
+        if (!calculatedFoodResponse || calculatedFoodResponse.status === 'BLOCKED') {
+          throw new Error('Recalculation failed: Food calculation was blocked or returned invalid results.');
+        }
+      } else if (action.action_type === 'TOGGLE_PACKAGING_REUSABLE') {
+        const eventId = event?.id || 1;
+        const wasteReq = {
+          event_id: eventId,
+          packaging_items: clonedWasteConfig.packaging_items,
+          plastic_items: clonedWasteConfig.plastic_items,
+          other_waste_items: clonedWasteConfig.other_waste_items,
+        };
+        // Isolated calculation on clone
+        calculatedWasteResponse = await wasteApi.planWaste(wasteReq);
+
+        // Validate the calculation result
+        if (!calculatedWasteResponse || calculatedWasteResponse.status === 'BLOCKED') {
+          throw new Error('Recalculation failed: Waste calculation was blocked or returned invalid results.');
+        }
+      }
+
+      // 6. Concurrency Check: Verify the version immediately before committing!
+      if (planningStateVersionRef.current !== snapshotVersion) {
+        throw new Error(
+          `Outdated action response: Planning configuration was modified (version changed from ${snapshotVersion} to ${planningStateVersionRef.current}) while recalculation was in progress. Recalculated results discarded to prevent stale overwrite.`
+        );
+      }
+
+      // 7. Commit proposed configuration AND calculation results TOGETHER
+      planningStateVersionRef.current += 1;
+      setPlanningStateVersion(planningStateVersionRef.current);
+
+      if (
+        action.action_type === 'SET_MEAL_PARTICIPATION_RATE' ||
+        action.action_type === 'SET_VEGETARIAN_RATIO' ||
+        action.action_type === 'UPDATE_FOOD_BUDGET'
+      ) {
+        setFoodConfigState(clonedFoodConfig);
+        if (calculatedFoodResponse) {
+          setFoodPlanResponse(calculatedFoodResponse);
+        }
+      } else if (action.action_type === 'TOGGLE_PACKAGING_REUSABLE') {
+        setWasteConfigState(clonedWasteConfig);
+        if (calculatedWasteResponse) {
+          setWastePlanResponse(calculatedWasteResponse);
+        }
+      }
+
+      // 8. Record APPLIED only after successful commit
+      setRecommendationDecisions((prev) => ({
+        ...prev,
+        [recommendationId]: {
+          recommendation_id: recommendationId,
+          decision: customizedValue ? 'MODIFIED' : 'ACCEPTED',
+          outcome: 'APPLIED',
+          applied_at: new Date().toISOString(),
+          customized_value: customizedValue,
+        },
+      }));
+
+      return true;
+    } catch (err: any) {
+      // On failure: NO live state was modified! Original configuration and calculated results remain intact!
+      console.error('Failed to atomically apply recommendation action:', err);
+      setRecommendationDecisions((prev) => ({
+        ...prev,
+        [recommendationId]: {
+          recommendation_id: recommendationId,
+          decision: customizedValue ? 'MODIFIED' : 'ACCEPTED',
+          outcome: 'APPLY_FAILED',
+          error_message: err.message || 'Action application failed.',
+          applied_at: new Date().toISOString(),
+          customized_value: customizedValue,
+        },
+      }));
+      return false;
+    } finally {
+      // 9. Guarantee guard release in every success and failure path
+      isApplyingActionRef.current = false;
+      setIsApplyingRecommendation(false);
+    }
+  };
+
   const resetWizard = () => {
     setEvent(null);
     setBudget({ total_budget: '50000', currency: 'INR' });
     setPriority('BALANCED');
     setConstraints([]);
-    setFoodConfig(defaultFoodConfig);
+    planningStateVersionRef.current = 1;
+    setPlanningStateVersion(1);
+    isApplyingActionRef.current = false;
+    setIsApplyingRecommendation(false);
+    setFoodConfigState(defaultFoodConfig);
     setFoodPlanResponse(null);
-    setWasteConfig(defaultWasteConfig);
+    setWasteConfigState(defaultWasteConfig);
     setWastePlanResponse(null);
     setPlanningResponse(null);
     setSelectedPlan(null);
     setCompletePlan(null);
     setTimingConfig({ eventDate: '', startTime: '09:00', endTime: '17:00' });
+    setRecommendationDecisions({});
     sessionStorage.clear();
   };
 
@@ -541,6 +858,12 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
         setCompletePlan,
         timingConfig,
         setTimingConfig,
+        recommendationDecisions,
+        applyRecommendationAction,
+        dismissRecommendation,
+        restoreRecommendation,
+        isApplyingRecommendation,
+        planningStateVersion,
         resetWizard,
       }}
     >

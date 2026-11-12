@@ -26,7 +26,7 @@ class PlanningObjective(str, Enum):
 class PlanningModuleContext(BaseModel):
     """
     Extensible module context input for the Planning Engine.
-    Enables future modules (Energy, Materials, Carbon, etc.) to be attached
+    Enables future modules (Energy, Materials, Transport, etc.) to be attached
     without modifying core orchestration schemas.
     """
     food: Optional[FoodPlanRequest] = Field(default=None, description="Food planning request context")
