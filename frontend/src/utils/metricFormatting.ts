@@ -13,7 +13,8 @@ import { WasteMetrics } from '../types/planning';
  */
 export const formatCurrency = (
   amount: number | string | null | undefined,
-  currency: string = 'INR'
+  currency: string = 'INR',
+  maximumFractionDigits: number = 0
 ): string => {
   if (amount === null || amount === undefined || amount === '') {
     return 'Not estimated';
@@ -25,7 +26,8 @@ export const formatCurrency = (
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency,
-    maximumFractionDigits: 0,
+    maximumFractionDigits,
+    minimumFractionDigits: maximumFractionDigits > 0 ? maximumFractionDigits : 0,
   }).format(numeric);
 };
 

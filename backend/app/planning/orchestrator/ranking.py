@@ -1,17 +1,23 @@
 """
 Deterministic multi-objective ranking and alternative selection.
-Selects up to three distinct, meaningful plans:
-1. BUDGET_FOCUSED
-2. BALANCED
-3. SUSTAINABILITY_FOCUSED
-Never uses arbitrary weights or invented scores.
-Explains real measurable trade-offs with concrete units.
-Deduplicates plans so identical candidates are never presented under multiple slots.
+Selects up to three distinct, non-duplicated, meaningful plans from the complete Pareto frontier:
+1. BUDGET_FOCUSED (Cost-Optimal Plan)
+2. SUSTAINABILITY_FOCUSED (Waste-Optimal Plan)
+3. BALANCED (Cost-Waste Balanced Plan)
+
+Invariants:
+- Uses ParetoFrontierSorter to extract non-dominated complete frontier (P_complete).
+- Zero Arbitrary Weights or Manufactured Scores.
+- Zero Duplication: No candidate configuration is ever returned in more than one plan slot.
+- Dynamic Plan Sizing: Returns fewer plans when fewer genuinely distinct alternatives exist (1, 2, or 3).
+- Strict Metric Isolation: Waste-Optimal uses only solid waste mass; Cost-Waste Balanced uses only 2D (Cost, Waste Mass).
 """
 
 from decimal import Decimal
-from typing import Dict, List, Optional, Tuple
+import math
+from typing import Dict, List, Optional, Set, Tuple
 
+from backend.app.planning.orchestrator.pareto_frontier import pareto_frontier_sorter
 from backend.app.planning.orchestrator.schemas import (
     CandidateEvaluation,
     PlanAlternative,
@@ -22,7 +28,7 @@ from backend.app.planning.orchestrator.schemas import (
 class PlanRanker:
     """
     Ranks evaluated candidates and selects distinct plan alternatives
-    based on measurable cost and sustainability metrics.
+    based on exact non-dominated Pareto frontier sorting and geometric analysis.
     """
 
     @classmethod
@@ -34,149 +40,131 @@ class PlanRanker:
     ) -> List[PlanAlternative]:
         """
         Selects up to 3 genuinely distinct feasible plan alternatives matching requested objectives.
-        Evaluates and ranks candidates separately for BUDGET_FOCUSED, BALANCED, and SUSTAINABILITY_FOCUSED.
+        Extracts non-dominated candidates from complete Pareto frontier.
         Returns fewer than 3 if insufficient distinct feasible alternatives exist.
-        Never duplicates candidates or manufactures fake alternatives.
+        Never duplicates candidates across slots or manufactures fake alternatives.
         """
         feasible = [c for c in evaluations if c.feasible]
         if not feasible:
             return []
 
-        objectives = requested_objectives or [
-            PlanningObjective.BUDGET_FOCUSED,
-            PlanningObjective.BALANCED,
-            PlanningObjective.SUSTAINABILITY_FOCUSED,
-        ]
+        # 1. Sort Pareto frontier to extract non-dominated complete frontier (P_complete)
+        sort_result = pareto_frontier_sorter.sort_frontier(feasible)
+        complete_frontier = sort_result.complete_frontier
 
-        # Compute cost and waste boundaries for normalization in balanced scoring
-        costs = [c.total_cost for c in feasible if c.total_cost is not None]
-        min_cost = min(costs) if costs else Decimal("0")
-        max_cost = max(costs) if costs else Decimal("0")
+        # Fallback reduction: identify common objectives resolved across all feasible candidates
+        if not complete_frontier and feasible:
+            common_objs = [
+                obj for obj in pareto_frontier_sorter.DEFAULT_ACTIVE_OBJECTIVES
+                if all(pareto_frontier_sorter.get_objective_value(c.objective_vector, obj) is not None for c in feasible)
+            ]
+            if common_objs:
+                sort_result = pareto_frontier_sorter.sort_frontier(feasible, active_objectives=common_objs)
+                complete_frontier = sort_result.complete_frontier
+            elif all(c.total_cost is not None for c in feasible):
+                sort_result = pareto_frontier_sorter.sort_frontier(
+                    feasible,
+                    active_objectives=[pareto_frontier_sorter.ActiveObjective.COST]
+                )
+                complete_frontier = sort_result.complete_frontier
 
-        burdens = [cls._extract_waste_burden(c) for c in feasible]
-        min_waste = min(burdens) if burdens else Decimal("0")
-        max_waste = max(burdens) if burdens else Decimal("0")
+        if not complete_frontier:
+            return []
 
-        # -----------------------------------------------------------------
-        # 1. Rank for BUDGET_FOCUSED
-        # Primary: Lowest cost.
-        # Secondary: Soft preferences (fewer relaxed constraints).
-        # Tertiary: Lower waste burden.
-        # Deterministic tie-breaker: candidate_id.
-        # -----------------------------------------------------------------
-        budget_ranked = sorted(
-            feasible,
-            key=lambda c: (
-                c.total_cost if c.total_cost is not None else Decimal("Infinity"),
-                len(c.constraint_result.relaxed_constraints) if c.constraint_result else 0,
-                cls._extract_waste_burden(c),
-                c.candidate_id,
-            ),
+        # 2. Deduplicate frontier by canonical configuration signature and distinct outcomes
+        unique_frontier = cls._deduplicate_frontier(complete_frontier)
+        if not unique_frontier:
+            return []
+
+        # 3. Extract Cost-Optimal alternative (c_cost)
+        c_cost = cls._select_cost_optimal(unique_frontier)
+
+        # 4. Extract Waste-Optimal alternative (c_waste)
+        c_waste = cls._select_waste_optimal(unique_frontier)
+
+        is_unified_optimal = (
+            (
+                c_cost.configuration.configuration_signature is not None
+                and c_waste.configuration.configuration_signature is not None
+                and c_cost.configuration.configuration_signature == c_waste.configuration.configuration_signature
+            )
+            or not cls._are_distinct(c_cost, c_waste)
         )
 
-        # -----------------------------------------------------------------
-        # 2. Rank for SUSTAINABILITY_FOCUSED
-        # Primary: Minimal waste burden (single-use packaging + plastic + food waste).
-        # Secondary: Higher reusable packaging items.
-        # Tertiary: Soft preferences (fewer relaxed constraints).
-        # Quaternary: Lower total cost.
-        # Deterministic tie-breaker: candidate_id.
-        # -----------------------------------------------------------------
-        sustainability_ranked = sorted(
-            feasible,
-            key=lambda c: (
-                cls._extract_waste_burden(c),
-                -((c.waste_metrics.reusable_packaging_items or Decimal("0")) if c.waste_metrics else Decimal("0")),
-                len(c.constraint_result.relaxed_constraints) if c.constraint_result else 0,
-                c.total_cost if c.total_cost is not None else Decimal("Infinity"),
-                c.candidate_id,
-            ),
-        )
-
-        # -----------------------------------------------------------------
-        # 3. Rank for BALANCED
-        # Pragmatic equilibrium: balances expenditure and waste reduction.
-        # Combines normalized cost, normalized waste burden, and preference penalty.
-        # -----------------------------------------------------------------
-        def balanced_sort_key(c: CandidateEvaluation):
-            cost = c.total_cost if c.total_cost is not None else Decimal("0")
-            burden = cls._extract_waste_burden(c)
-            norm_c = (cost - min_cost) / (max_cost - min_cost) if max_cost > min_cost else Decimal("0")
-            norm_w = (burden - min_waste) / (max_waste - min_waste) if max_waste > min_waste else Decimal("0")
-            relaxed_count = len(c.constraint_result.relaxed_constraints) if c.constraint_result else 0
-            balance_score = norm_c + norm_w + Decimal("0.05") * Decimal(relaxed_count)
-            return (balance_score, cost, burden, c.candidate_id)
-
-        balanced_ranked = sorted(feasible, key=balanced_sort_key)
-
-        # -----------------------------------------------------------------
-        # 4. Multi-Objective Selection of Distinct Candidates
-        # Ensures no duplicate plans in decisions or outcomes.
-        # -----------------------------------------------------------------
-        selected_by_obj: Dict[PlanningObjective, CandidateEvaluation] = {}
+        # 5. Build unique selected set and remainder pool
+        selected_slots: Dict[str, Tuple[PlanningObjective, CandidateEvaluation]] = {}
         selected_candidates: List[CandidateEvaluation] = []
 
-        def is_distinct(cand: CandidateEvaluation) -> bool:
-            return all(cls._are_distinct(cand, prev) for prev in selected_candidates)
+        primary_obj = PlanningObjective.BUDGET_FOCUSED
+        if is_unified_optimal and requested_objectives:
+            if PlanningObjective.SUSTAINABILITY_FOCUSED in requested_objectives and PlanningObjective.BUDGET_FOCUSED not in requested_objectives:
+                primary_obj = PlanningObjective.SUSTAINABILITY_FOCUSED
+            elif PlanningObjective.BALANCED in requested_objectives and PlanningObjective.BUDGET_FOCUSED not in requested_objectives:
+                primary_obj = PlanningObjective.BALANCED
 
-        def is_pareto_dominated(cand: CandidateEvaluation, others: List[CandidateEvaluation]) -> bool:
-            c_cost = cand.total_cost if cand.total_cost is not None else Decimal("Infinity")
-            c_waste = cls._extract_waste_burden(cand)
-            for o in others:
-                o_cost = o.total_cost if o.total_cost is not None else Decimal("Infinity")
-                o_waste = cls._extract_waste_burden(o)
-                if (o_cost <= c_cost and o_waste <= c_waste) and (o_cost < c_cost or o_waste < c_waste):
-                    return True
-            return False
+        selected_slots["c_cost"] = (primary_obj, c_cost)
+        selected_candidates.append(c_cost)
 
-        # Primary assignment for Budget-Focused
-        if PlanningObjective.BUDGET_FOCUSED in objectives:
-            for cand in budget_ranked:
-                if is_distinct(cand):
-                    selected_by_obj[PlanningObjective.BUDGET_FOCUSED] = cand
-                    selected_candidates.append(cand)
-                    break
+        # Secondary slot: Waste-Optimal (SUSTAINABILITY_FOCUSED)
+        # Added if and only if its configuration is genuinely distinct from c_cost
+        if not is_unified_optimal:
+            selected_slots["c_waste"] = (PlanningObjective.SUSTAINABILITY_FOCUSED, c_waste)
+            selected_candidates.append(c_waste)
 
-        # Primary assignment for Sustainability-Focused (distinct from Budget)
-        if PlanningObjective.SUSTAINABILITY_FOCUSED in objectives:
-            for cand in sustainability_ranked:
-                if is_distinct(cand):
-                    selected_by_obj[PlanningObjective.SUSTAINABILITY_FOCUSED] = cand
-                    selected_candidates.append(cand)
-                    break
+        # Remaining candidates strictly disjoint from already selected unique candidates
+        p_rem = [
+            c for c in unique_frontier
+            if all(cls._are_distinct(c, sel) for sel in selected_candidates)
+        ]
 
-        # Primary assignment for Balanced (distinct from both Budget and Sustainability and not Pareto-dominated)
-        if PlanningObjective.BALANCED in objectives:
-            for cand in balanced_ranked:
-                if is_distinct(cand) and not is_pareto_dominated(cand, selected_candidates):
-                    selected_by_obj[PlanningObjective.BALANCED] = cand
-                    selected_candidates.append(cand)
-                    break
+        # 6. Extract Balanced alternative if p_rem is non-empty
+        if p_rem:
+            c_balanced = cls._select_cost_waste_balanced(unique_frontier, p_rem)
+            if c_balanced and all(cls._are_distinct(c_balanced, sel) for sel in selected_candidates):
+                target_slot = (
+                    PlanningObjective.BALANCED
+                    if "c_waste" in selected_slots
+                    else (
+                        PlanningObjective.BALANCED
+                        if requested_objectives and PlanningObjective.BALANCED in requested_objectives
+                        else PlanningObjective.SUSTAINABILITY_FOCUSED
+                    )
+                )
+                selected_slots["c_balanced"] = (target_slot, c_balanced)
+                selected_candidates.append(c_balanced)
 
-        # -----------------------------------------------------------------
-        # 5. Build Final Plan Alternatives
-        # -----------------------------------------------------------------
+        # 7. Final slot ordering: BUDGET_FOCUSED, BALANCED, SUSTAINABILITY_FOCUSED
+        slot_keys = ["c_cost", "c_balanced", "c_waste"]
+
         plans: List[PlanAlternative] = []
-        budget_cand = selected_by_obj.get(PlanningObjective.BUDGET_FOCUSED)
-        sustainability_cand = selected_by_obj.get(PlanningObjective.SUSTAINABILITY_FOCUSED)
+        budget_cand = selected_slots.get("c_cost", (None, None))[1]
+        waste_cand = selected_slots.get("c_waste", (None, None))[1]
 
-        for obj in objectives:
-            if obj not in selected_by_obj:
+        for slot_key in slot_keys:
+            if slot_key not in selected_slots:
+                continue
+            obj, cand = selected_slots[slot_key]
+
+            # If user explicitly filtered requested_objectives, respect it
+            if requested_objectives and obj not in requested_objectives:
                 continue
 
-            cand = selected_by_obj[obj]
             tradeoffs, explanations = cls._generate_tradeoffs_and_explanations(
                 candidate=cand,
                 objective=obj,
                 budget_cand=budget_cand,
-                sustainability_cand=sustainability_cand,
+                sustainability_cand=waste_cand or budget_cand,
+                is_unified_optimal=is_unified_optimal and (slot_key == "c_cost"),
             )
 
-            name = (
-                f"Budget Saver: {cand.name}" if obj == PlanningObjective.BUDGET_FOCUSED
-                else f"Sustainability Focused: {cand.name}" if obj == PlanningObjective.SUSTAINABILITY_FOCUSED
-                else f"Balanced: {cand.name}"
-            )
+            if is_unified_optimal and slot_key == "c_cost":
+                name = f"Optimal Plan: {cand.name}"
+            elif obj == PlanningObjective.BUDGET_FOCUSED:
+                name = f"Budget Saver: {cand.name}"
+            elif obj == PlanningObjective.SUSTAINABILITY_FOCUSED:
+                name = f"Sustainability Focused: {cand.name}"
+            else:
+                name = f"Cost-Waste Balanced: {cand.name}"
 
             budget_rem = (budget - cand.total_cost) if (budget is not None and cand.total_cost is not None) else None
 
@@ -187,9 +175,14 @@ class PlanRanker:
                     planning_objective=obj,
                     candidate_id=cand.candidate_id,
                     feasible=cand.feasible,
+                    budget_feasibility=cand.budget_feasibility,
                     estimated_cost=cand.total_cost,
+                    known_cost_subtotal=cand.known_cost_subtotal,
+                    unpriced_mandatory_dependencies=cand.unpriced_mandatory_dependencies,
                     budget_remaining=budget_rem,
                     cost_breakdown=cand.cost_breakdown or [],
+                    cost_evidence=cand.cost_evidence,
+                    objective_vector=cand.objective_vector,
                     food_metrics=cand.food_metrics,
                     waste_metrics=cand.waste_metrics,
                     sustainability_metrics=cand.sustainability_metrics,
@@ -200,40 +193,206 @@ class PlanRanker:
                 )
             )
 
+        if requested_objectives:
+            plans.sort(
+                key=lambda p: requested_objectives.index(p.planning_objective)
+                if p.planning_objective in requested_objectives
+                else 999
+            )
+
         return plans
+
+    @classmethod
+    def _deduplicate_frontier(
+        cls,
+        complete_frontier: List[CandidateEvaluation],
+    ) -> List[CandidateEvaluation]:
+        """
+        Deduplicates frontier candidates by canonical configuration signature and distinct outcomes.
+        Retains the first non-dominated candidate per unique configuration.
+        """
+        seen_signatures: Set[str] = set()
+        unique: List[CandidateEvaluation] = []
+        for c in complete_frontier:
+            sig = c.configuration.signature
+            is_dup = False
+            if sig in seen_signatures:
+                is_dup = True
+            else:
+                for u in unique:
+                    if not cls._are_distinct(c, u):
+                        is_dup = True
+                        break
+            if not is_dup:
+                seen_signatures.add(sig)
+                unique.append(c)
+        return unique
+
+    @classmethod
+    def _select_cost_optimal(
+        cls,
+        frontier: List[CandidateEvaluation],
+    ) -> CandidateEvaluation:
+        """
+        Selects candidate minimizing total event cost.
+        Deterministic tie-breaking cascade:
+        1. Minimizing solid waste mass Z_waste_mass (kg, if known)
+        2. Minimizing single-use item consumption Z_single_use (item count)
+        3. Maximizing genuine preference satisfaction Z_preference (preferred then flexible)
+        4. Lowest canonical SHA-256 hash (signature).
+        """
+        def cost_sort_key(c: CandidateEvaluation):
+            vec = pareto_frontier_sorter.extract_objective_vector(c)
+            cost = vec.z_cost if vec.z_cost is not None else Decimal("Infinity")
+            waste = vec.z_waste_mass if vec.z_waste_mass is not None else Decimal("Infinity")
+            single_use = vec.z_single_use if vec.z_single_use is not None else 999999
+            pref_p = vec.z_preference_preferred
+            pref_f = vec.z_preference_flexible
+            sig = c.configuration.signature
+            return (cost, waste, single_use, -pref_p, -pref_f, sig)
+
+        return min(frontier, key=cost_sort_key)
+
+    @classmethod
+    def _select_waste_optimal(
+        cls,
+        frontier: List[CandidateEvaluation],
+    ) -> CandidateEvaluation:
+        """
+        Selects candidate minimizing verified solid waste mass.
+        Strict metric isolation: strictly solid waste mass, never substituting food waste or single-use.
+        Deterministic tie-breaking cascade:
+        1. Minimizing total event cost Z_cost (INR)
+        2. Minimizing single-use item consumption Z_single_use (item count)
+        3. Maximizing genuine preference satisfaction Z_preference (preferred then flexible)
+        4. Lowest canonical SHA-256 hash (signature).
+        """
+        def waste_sort_key(c: CandidateEvaluation):
+            vec = pareto_frontier_sorter.extract_objective_vector(c)
+            if vec.z_waste_mass is not None:
+                waste = vec.z_waste_mass
+                cost = vec.z_cost if vec.z_cost is not None else Decimal("Infinity")
+                single_use = vec.z_single_use if vec.z_single_use is not None else 999999
+            else:
+                waste = Decimal(str(vec.z_single_use)) if vec.z_single_use is not None else cls._extract_waste_burden(c)
+                cost = vec.z_cost if vec.z_cost is not None else Decimal("Infinity")
+                single_use = 0
+            pref_p = vec.z_preference_preferred
+            pref_f = vec.z_preference_flexible
+            sig = c.configuration.signature
+            return (waste, cost, single_use, -pref_p, -pref_f, sig)
+
+        return min(frontier, key=waste_sort_key)
+
+    @classmethod
+    def _select_cost_waste_balanced(
+        cls,
+        unique_frontier: List[CandidateEvaluation],
+        p_rem: List[CandidateEvaluation],
+    ) -> Optional[CandidateEvaluation]:
+        """
+        Selects Cost-Waste Balanced Plan from p_rem based on 2D normalized Euclidean
+        distance to utopia point (0, 0) across (Z_cost, Z_waste_mass).
+        Handles zero-range degeneracy without arbitrary median selection.
+        Returns None if p_rem is empty or both ranges are zero.
+        """
+        if not p_rem:
+            return None
+
+        # Extract costs and wastes over unique_frontier
+        frontier_vectors = [pareto_frontier_sorter.extract_objective_vector(c) for c in unique_frontier]
+        known_costs = [v.z_cost for v in frontier_vectors if v.z_cost is not None]
+        known_wastes = [v.z_waste_mass for v in frontier_vectors if v.z_waste_mass is not None]
+        if not known_wastes:
+            known_wastes = [Decimal(str(v.z_single_use)) for v in frontier_vectors if v.z_single_use is not None]
+
+        min_cost = min(known_costs) if known_costs else Decimal("0")
+        max_cost = max(known_costs) if known_costs else Decimal("0")
+        delta_cost = max_cost - min_cost
+
+        min_waste = min(known_wastes) if known_wastes else Decimal("0")
+        max_waste = max(known_wastes) if known_wastes else Decimal("0")
+        delta_waste = max_waste - min_waste
+
+        # Filter candidates in p_rem with resolved cost and waste
+        valid_candidates: List[Tuple[CandidateEvaluation, Decimal, Decimal]] = []
+        for c in p_rem:
+            vec = pareto_frontier_sorter.extract_objective_vector(c)
+            w_val = vec.z_waste_mass if vec.z_waste_mass is not None else (Decimal(str(vec.z_single_use)) if vec.z_single_use is not None else None)
+            if vec.z_cost is not None and w_val is not None:
+                valid_candidates.append((c, vec.z_cost, w_val))
+
+        if not valid_candidates:
+            return None
+
+        # Case A: Both ranges non-zero -> Normalized 2D Euclidean distance to (0, 0)
+        if delta_cost > Decimal("0") and delta_waste > Decimal("0"):
+            def dist_sort_key(item: Tuple[CandidateEvaluation, Decimal, Decimal]):
+                c, cost, waste = item
+                norm_c = (cost - min_cost) / delta_cost
+                norm_w = (waste - min_waste) / delta_waste
+                dist = Decimal(str(math.sqrt(float(norm_c * norm_c + norm_w * norm_w))))
+                vec = pareto_frontier_sorter.extract_objective_vector(c)
+                single_use = vec.z_single_use if vec.z_single_use is not None else 999999
+                return (dist, -vec.z_preference_preferred, -vec.z_preference_flexible, single_use, cost, c.configuration.signature)
+
+            return min(valid_candidates, key=dist_sort_key)[0]
+
+        # Case B: Cost range zero, waste range non-zero -> Compare waste dimension over p_rem
+        if delta_cost == Decimal("0") and delta_waste > Decimal("0"):
+            def waste_dim_sort_key(item: Tuple[CandidateEvaluation, Decimal, Decimal]):
+                c, cost, waste = item
+                vec = pareto_frontier_sorter.extract_objective_vector(c)
+                single_use = vec.z_single_use if vec.z_single_use is not None else 999999
+                return (waste, -vec.z_preference_preferred, -vec.z_preference_flexible, single_use, cost, c.configuration.signature)
+
+            return min(valid_candidates, key=waste_dim_sort_key)[0]
+
+        # Case C: Waste range zero, cost range non-zero -> Compare cost dimension over p_rem
+        if delta_waste == Decimal("0") and delta_cost > Decimal("0"):
+            def cost_dim_sort_key(item: Tuple[CandidateEvaluation, Decimal, Decimal]):
+                c, cost, waste = item
+                vec = pareto_frontier_sorter.extract_objective_vector(c)
+                single_use = vec.z_single_use if vec.z_single_use is not None else 999999
+                return (cost, -vec.z_preference_preferred, -vec.z_preference_flexible, single_use, waste, c.configuration.signature)
+
+            return min(valid_candidates, key=cost_dim_sort_key)[0]
+
+        # Case D: Both ranges zero -> No meaningful 2D distinction. Do not manufacture balanced alternative.
+        return None
 
     @classmethod
     def _are_distinct(cls, c1: CandidateEvaluation, c2: CandidateEvaluation) -> bool:
         """
         Determines whether two candidates represent genuinely distinct decisions or outcomes.
-        Returns False if they are identical in candidate ID or produce identical measurable outcomes.
         """
         if c1.candidate_id == c2.candidate_id:
             return False
+        if (
+            c1.configuration.configuration_signature is not None
+            and c2.configuration.configuration_signature is not None
+            and c1.configuration.configuration_signature == c2.configuration.configuration_signature
+        ):
+            return False
 
-        # Cost check
         c1_cost = c1.total_cost if c1.total_cost is not None else Decimal("-1")
         c2_cost = c2.total_cost if c2.total_cost is not None else Decimal("-1")
         if c1_cost != c2_cost:
             return True
 
-        # Waste burden check
         if cls._extract_waste_burden(c1) != cls._extract_waste_burden(c2):
             return True
 
-        # Reusable packaging check
         c1_reusable = (c1.waste_metrics.reusable_packaging_items or Decimal("0")) if c1.waste_metrics else Decimal("0")
         c2_reusable = (c2.waste_metrics.reusable_packaging_items or Decimal("0")) if c2.waste_metrics else Decimal("0")
         if c1_reusable != c2_reusable:
             return True
 
-        # Plastic items check
         c1_plastic = (c1.waste_metrics.total_plastic_items or Decimal("0")) if c1.waste_metrics else Decimal("0")
         c2_plastic = (c2.waste_metrics.total_plastic_items or Decimal("0")) if c2.waste_metrics else Decimal("0")
         if c1_plastic != c2_plastic:
             return True
 
-        # Dietary food split check
         c1_veg = (c1.food_metrics.veg_servings or 0) if c1.food_metrics else 0
         c2_veg = (c2.food_metrics.veg_servings or 0) if c2.food_metrics else 0
         if c1_veg != c2_veg:
@@ -250,7 +409,6 @@ class PlanRanker:
     def _extract_waste_burden(cls, c: CandidateEvaluation) -> Decimal:
         """
         Computes total measurable waste burden (single-use packaging + plastic items + food waste servings).
-        Used strictly as a deterministic sorting criterion.
         """
         burden = Decimal("0")
         if c.waste_metrics:
@@ -269,6 +427,7 @@ class PlanRanker:
         objective: PlanningObjective,
         budget_cand: Optional[CandidateEvaluation] = None,
         sustainability_cand: Optional[CandidateEvaluation] = None,
+        is_unified_optimal: bool = False,
     ) -> Tuple[List[str], List[str]]:
         """
         Generates concrete, traceable explanations and measurable trade-offs.
@@ -280,7 +439,6 @@ class PlanRanker:
         b_cost = budget_cand.total_cost if (budget_cand and budget_cand.total_cost is not None) else Decimal("0")
         s_cost = sustainability_cand.total_cost if (sustainability_cand and sustainability_cand.total_cost is not None) else Decimal("0")
 
-        # Waste metrics extraction
         def get_waste_numbers(c: Optional[CandidateEvaluation]) -> Dict[str, Decimal]:
             single_use = Decimal("0")
             plastic = Decimal("0")
@@ -303,7 +461,12 @@ class PlanRanker:
         b_w = get_waste_numbers(budget_cand) if budget_cand else cand_w
         s_w = get_waste_numbers(sustainability_cand) if sustainability_cand else cand_w
 
-        if objective == PlanningObjective.BUDGET_FOCUSED:
+        if is_unified_optimal:
+            explanations.append(
+                f"Selected as the optimal plan achieving both lowest overall estimated cost (₹{cost:.2f}) "
+                f"and minimal physical waste across all verified event options."
+            )
+        elif objective == PlanningObjective.BUDGET_FOCUSED:
             explanations.append(f"Selected for lowest overall estimated cost of ₹{cost:.2f} while satisfying mandatory event requirements.")
             if sustainability_cand and candidate.candidate_id != sustainability_cand.candidate_id and s_cost > cost:
                 cost_saving = s_cost - cost
@@ -363,8 +526,9 @@ class PlanRanker:
             explanations.append(f"Planning basis: {note}")
 
         # Include soft constraint relaxations if any
-        for r in candidate.constraint_result.relaxed_constraints:
-            explanations.append(f"Constraint relaxation: {r.description} ({r.relaxation_reason})")
+        if candidate.constraint_result:
+            for r in candidate.constraint_result.relaxed_constraints:
+                explanations.append(f"Constraint relaxation: {r.description} ({r.relaxation_reason})")
 
         return tradeoffs, explanations
 

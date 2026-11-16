@@ -37,3 +37,4 @@ class ConstraintResult(BaseModel):
     flexible_adjustments: List[str] = Field(default_factory=list)
     violations: List[ConstraintViolation] = Field(default_factory=list)
     relaxed_constraints: List[ConstraintRelaxation] = Field(default_factory=list)
+    satisfied_soft_constraints: List[str] = Field(default_factory=list)

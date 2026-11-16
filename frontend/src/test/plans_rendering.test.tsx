@@ -567,4 +567,42 @@ describe('PlansPage Multi-Plan Grid Rendering', () => {
     // Feasible plan still shows All satisfied
     expect(screen.getByText('All satisfied')).toBeInTheDocument();
   });
+
+  describe('formatCurrency Financial Precision & Formatting', () => {
+    it('formats integer and fractional currency values correctly', () => {
+      // Standard integer formatting (default 0 fraction digits)
+      const formattedInt = formatCurrency('50000');
+      expect(formattedInt).toMatch(/₹\s*50,000/);
+
+      // Fractional string with explicit 2 decimal digits
+      const formattedFrac = formatCurrency('12345.67', 'INR', 2);
+      expect(formattedFrac).toMatch(/₹\s*12,345\.67/);
+
+      // Small fractional cost (micro-unit rate)
+      const formattedMicro = formatCurrency('0.75', 'INR', 2);
+      expect(formattedMicro).toMatch(/₹\s*0\.75/);
+    });
+
+    it('formats large enterprise amounts without precision loss or scientific notation', () => {
+      // 10 crore (₹100,000,000)
+      const formattedLarge = formatCurrency('100000000');
+      expect(formattedLarge).toMatch(/₹\s*10,00,00,000/);
+
+      // 10 crore with 2 decimal digits
+      const formattedLargePrecise = formatCurrency('100000000.50', 'INR', 2);
+      expect(formattedLargePrecise).toMatch(/₹\s*10,00,00,000\.50/);
+    });
+
+    it('handles null, undefined, empty string, and invalid inputs gracefully', () => {
+      expect(formatCurrency(null)).toBe('Not estimated');
+      expect(formatCurrency(undefined)).toBe('Not estimated');
+      expect(formatCurrency('')).toBe('Not estimated');
+      expect(formatCurrency('not-a-number')).toBe('Not estimated');
+    });
+
+    it('handles alternate currencies such as USD', () => {
+      const formattedUsd = formatCurrency('5000', 'USD');
+      expect(formattedUsd).toMatch(/\$\s*5,000/);
+    });
+  });
 });

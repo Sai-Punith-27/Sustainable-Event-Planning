@@ -35,6 +35,7 @@ class ConstraintEvaluator:
         violations: List[ConstraintViolation] = []
         relaxed: List[ConstraintRelaxation] = []
         flexible_adjustments: List[str] = []
+        satisfied_soft: List[str] = []
 
         required_satisfied = True
         not_allowed_satisfied = True
@@ -109,6 +110,8 @@ class ConstraintEvaluator:
                                 impact="Dietary preference adjustment",
                             )
                         )
+                    else:
+                        satisfied_soft.append(desc or "Preferred Vegetarian Menu")
 
             # --- B. Single-Use Plastic Constraints ---
             if "PLASTIC" in val or "PLASTIC" in desc_upper:
@@ -152,6 +155,8 @@ class ConstraintEvaluator:
                                 impact="Plastic waste presence",
                             )
                         )
+                    else:
+                        satisfied_soft.append(desc or "Preferred Zero Plastic")
 
             # --- C. Reusable Packaging / Zero Waste Constraints ---
             if "REUSABLE" in val or "REUSABLE" in desc_upper or "PACKAGING" in desc_upper:
@@ -195,6 +200,8 @@ class ConstraintEvaluator:
                                 impact="Single-use packaging retained",
                             )
                         )
+                    else:
+                        satisfied_soft.append(desc or "Preferred Reusable Packaging")
 
             # --- D. Flexible Constraints ---
             if ctype == ConstraintType.FLEXIBLE:
@@ -211,6 +218,7 @@ class ConstraintEvaluator:
             flexible_adjustments=flexible_adjustments,
             violations=violations,
             relaxed_constraints=relaxed,
+            satisfied_soft_constraints=satisfied_soft,
         )
 
 

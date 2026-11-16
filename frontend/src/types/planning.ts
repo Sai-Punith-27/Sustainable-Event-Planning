@@ -108,12 +108,18 @@ export interface PlanAlternative {
   planning_objective: PlanningObjective;
   candidate_id: string;
   feasible: boolean;
+  budget_feasibility?: 'FEASIBLE' | 'INFEASIBLE' | 'UNKNOWN';
   estimated_cost?: string | number | null;
+  known_cost_subtotal?: string | number | null;
+  unpriced_mandatory_dependencies?: string[];
   budget_remaining?: string | number | null;
   cost_breakdown?: CostBreakdownItem[];
   food_metrics?: FoodMetrics | null;
   waste_metrics?: WasteMetrics | null;
   sustainability_metrics: SustainabilityMetric[];
+  objective_vector?: ObjectiveVector | null;
+  cost_evidence?: CandidateCostEvidence | null;
+  probabilistic_budget_assessment?: ProbabilisticBudgetAssessment | null;
   constraint_result: ConstraintResult;
   assumptions_used: ResolvedAssumption[];
   tradeoffs: string[];
@@ -145,6 +151,58 @@ export interface CandidateEvaluation {
   explanations: string[];
 }
 
+export interface InfeasibilityProofEvidence {
+  proof_type: 'UNIVERSAL_GLOBAL_LOWER_BOUND' | 'EXHAUSTIVE_DOMAIN_EVALUATION' | string;
+  budget_ceiling: string | number;
+  proven_lower_bound: string | number;
+  budget_deficit: string | number;
+  evaluated_candidate_count: number;
+  total_domain_size: number;
+  is_exhaustive: boolean;
+  explanation: string;
+}
+
+export interface AppliedDefaultDisclosure {
+  field_name: string;
+  applied_value: string;
+  rationale: string;
+  is_statutory: boolean;
+}
+
+export interface ProbabilisticBudgetAssessment {
+  sample_size: number;
+  sample_tier: 'SMALL' | 'MODERATE' | 'LARGE' | string;
+  confidence_level: string | number;
+  percentile_upper_bound: string | number;
+  budget_ceiling: string | number;
+  p_within_budget_estimate?: string | number | null;
+  is_calibrated: boolean;
+  descriptive_only_disclaimer: string;
+}
+
+export interface ObjectiveVector {
+  z_cost?: string | number | null;
+  z_waste_mass?: string | number | null;
+  z_food_waste_mass?: string | number | null;
+  z_single_use?: number | null;
+  z_preference?: number | null;
+}
+
+export interface CandidateCostEvidence {
+  verified_cost_subtotal: string | number;
+  estimated_lower_subtotal: string | number;
+  estimated_point_subtotal: string | number;
+  known_cost_subtotal: string | number;
+  tax_lower: string | number;
+  tax_point?: string | number | null;
+  fees_amount: string | number;
+  total_lower_bound: string | number;
+  total_point_estimate?: string | number | null;
+  total_upper_bound?: string | number | null;
+  has_unpriced_mandatory: boolean;
+  unpriced_mandatory_dependencies: string[];
+}
+
 export interface PlanningResponse {
   event_id: number;
   event_name: string;
@@ -153,6 +211,15 @@ export interface PlanningResponse {
   status: 'COMPLETE' | 'PARTIAL' | 'INFEASIBLE_BUDGET' | string;
   min_feasible_budget?: string | number | null;
   budget_deficit?: string | number | null;
+  known_cost_subtotal?: string | number | null;
+  unpriced_mandatory_dependencies?: string[];
+  estimated_minimum_budget?: string | number | null;
+  minimum_budget_status?: string;
+  budget_feasibility?: 'FEASIBLE' | 'INFEASIBLE' | 'UNKNOWN';
+  infeasibility_proof?: InfeasibilityProofEvidence | null;
+  domain_limitation_disclosure?: string | null;
+  probabilistic_budget_assessment?: ProbabilisticBudgetAssessment | null;
+  applied_defaults?: AppliedDefaultDisclosure[];
   plans: PlanAlternative[];
   all_evaluated_candidates: CandidateEvaluation[];
   assumptions_used: ResolvedAssumption[];

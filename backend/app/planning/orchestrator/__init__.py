@@ -4,9 +4,16 @@ Planning Orchestrator package exports.
 
 from backend.app.planning.orchestrator.schemas import (
     PlanningObjective,
+    BudgetFeasibilityStatus,
+    MinimumBudgetStatus,
+    ProbabilisticBudgetAssessment,
+    AppliedDefaultDisclosure,
+    ObjectiveVector,
     PlanningModuleContext,
     PlanningRequest,
     CandidateConfiguration,
+    RejectedCandidate,
+    CandidateGenerationAudit,
     SustainabilityMetric,
     FoodMetrics,
     WasteMetrics,
@@ -30,12 +37,26 @@ from backend.app.planning.orchestrator.planner import (
     PlanningOrchestrator,
     planning_orchestrator,
 )
+from backend.app.planning.orchestrator.pareto_frontier import (
+    ActiveObjective,
+    DominanceRelation,
+    ParetoFrontierSorter,
+    ParetoSortResult,
+    pareto_frontier_sorter,
+)
 
 __all__ = [
     "PlanningObjective",
+    "BudgetFeasibilityStatus",
+    "MinimumBudgetStatus",
+    "ProbabilisticBudgetAssessment",
+    "AppliedDefaultDisclosure",
+    "ObjectiveVector",
     "PlanningModuleContext",
     "PlanningRequest",
     "CandidateConfiguration",
+    "RejectedCandidate",
+    "CandidateGenerationAudit",
     "SustainabilityMetric",
     "FoodMetrics",
     "WasteMetrics",
@@ -50,4 +71,9 @@ __all__ = [
     "planning_pipeline",
     "PlanningOrchestrator",
     "planning_orchestrator",
+    "ActiveObjective",
+    "DominanceRelation",
+    "ParetoFrontierSorter",
+    "ParetoSortResult",
+    "pareto_frontier_sorter",
 ]

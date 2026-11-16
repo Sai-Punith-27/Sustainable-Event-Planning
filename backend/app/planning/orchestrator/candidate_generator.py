@@ -1,18 +1,27 @@
 """
 Deterministic candidate configuration generator for the Planning Engine.
-Generates meaningful, configuration-driven planning alternatives based strictly on
-legitimate domain variables (packaging reusability, plastic minimization, menu options).
+Generates whole-event candidate configurations across bounded decision variables:
+- Tableware strategy (100% Reusable, Hybrid 50/50, Single-Use, Baseline)
+- Hydration strategy (Bulk Dispenser, Packaged Bottles, Baseline)
+- Catering menu tiers (Standard Menu, Plant-Forward Vegetarian, Baseline)
+- Equipment & Station allocations (Benchmark-grounded or Baseline)
+
 Guarantees:
 - Fixed attendees, event duration, event type, and location.
-- No arbitrary food quantity cuts (servings per person are fixed).
-- Every variation has an explicit, traceable basis.
-- Duplicate candidates are automatically removed.
+- Immutability: original request is never mutated.
+- Canonical SHA-256 deduplication of complete decision vectors.
+- Transparent search-space bounding and rejection logging.
+- Strict precedence of organizer dietary choices and ratios.
+- Application fallback default disclosure (0.70 ratio for MIXED preference).
 """
 
 from copy import deepcopy
 from decimal import Decimal
-from typing import List, Optional
+import hashlib
+import json
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from backend.app.planning.assumption_engine.defaults import DEFAULT_REFERENCE_ASSUMPTIONS
 from backend.app.planning.modules.food.schemas import DietaryPreference, FoodPlanRequest
 from backend.app.planning.modules.waste.schemas import (
     CalculationBasis,
@@ -21,299 +30,586 @@ from backend.app.planning.modules.waste.schemas import (
     WastePlanRequest,
 )
 from backend.app.planning.orchestrator.schemas import (
+    AppliedDefaultDisclosure,
     CandidateConfiguration,
+    CandidateGenerationAudit,
     PlanningRequest,
+    RejectedCandidate,
 )
 from backend.app.schemas.constraint import ConstraintBase, ConstraintType
 
 
+def compute_canonical_signature(cand: CandidateConfiguration) -> str:
+    """
+    Computes a canonical, deterministic SHA-256 signature representing the complete
+    decision vector of a candidate configuration.
+    Ensures that different configurations cannot collide and identical configurations
+    are reliably deduplicated.
+    """
+    food_rep: Dict[str, Any] = {}
+    if cand.food_config:
+        pref = cand.food_config.default_dietary_preference
+        food_rep = {
+            "dietary_preference": pref.value if hasattr(pref, "value") else str(pref),
+            "vegetarian_ratio": (
+                str(cand.food_config.vegetarian_ratio)
+                if cand.food_config.vegetarian_ratio is not None
+                else ""
+            ),
+            "meals": [
+                {
+                    "meal_type": m.meal_type.value if hasattr(m.meal_type, "value") else str(m.meal_type),
+                    "dietary_preference": (
+                        m.dietary_preference.value
+                        if m.dietary_preference and hasattr(m.dietary_preference, "value")
+                        else str(m.dietary_preference or "")
+                    ),
+                    "attendee_count": m.attendee_count,
+                }
+                for m in cand.food_config.meals
+            ],
+        }
+
+    waste_rep: Dict[str, Any] = {}
+    if cand.waste_config:
+        waste_rep = {
+            "packaging_items": [
+                {
+                    "item_type": p.item_type.value if hasattr(p.item_type, "value") else str(p.item_type),
+                    "reusable_qty": str(p.user_reusable_quantity if p.user_reusable_quantity is not None else ""),
+                    "single_use_qty": str(p.user_single_use_quantity if p.user_single_use_quantity is not None else ""),
+                    "total_qty": str(p.user_total_quantity if p.user_total_quantity is not None else ""),
+                }
+                for p in (cand.waste_config.packaging_items or [])
+            ],
+            "plastic_items": [
+                {
+                    "item_type": pl.item_type.value if hasattr(pl.item_type, "value") else str(pl.item_type),
+                    "override_qty": str(pl.user_override_quantity if pl.user_override_quantity is not None else ""),
+                    "participation_rate": str(pl.participation_rate if pl.participation_rate is not None else ""),
+                }
+                for pl in (cand.waste_config.plastic_items or [])
+            ],
+        }
+
+    # For decision vector canonicalization:
+    # If explicit structural configurations exist, they define the physical decision vector.
+    # Policy strings serve as fallbacks when structural configs are absent or partial.
+    dv_menu = cand.menu_tier if not food_rep else ""
+    dv_tableware = cand.tableware_policy if not (waste_rep and waste_rep.get("packaging_items")) else ""
+    dv_hydration = cand.hydration_policy if not (waste_rep and waste_rep.get("plastic_items")) else ""
+
+    decision_vector = {
+        "menu_tier": dv_menu,
+        "tableware_policy": dv_tableware,
+        "hydration_policy": dv_hydration,
+        "food": food_rep,
+        "waste": waste_rep,
+        "equipment_stations": sorted(cand.equipment_stations.items()) if cand.equipment_stations else [],
+    }
+
+    serialized = json.dumps(decision_vector, sort_keys=True, default=str)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 class CandidateGenerator:
     """
-    Generates deterministic candidate configurations for an event planning request.
+    Systematically generates, filters, and deduplicates whole-event candidate configurations
+    across bounded decision variables without inventing arbitrary parameters.
     """
+
+    last_audit: Optional[CandidateGenerationAudit] = None
+
+    def __init__(self):
+        self.last_audit: Optional[CandidateGenerationAudit] = None
 
     @classmethod
     def generate_candidates(
-        cls,
+        cls_or_self,
         request: PlanningRequest,
         expected_attendees: int,
         constraints: Optional[List[ConstraintBase]] = None,
+        resolved_assumptions: Optional[Dict[str, Any]] = None,
     ) -> List[CandidateConfiguration]:
         """
-        Generates distinct, valid candidate configurations.
-        Attendees and event parameters remain strictly fixed across all candidates.
+        Backward-compatible entry point. Returns deduplicated surviving candidates.
+        Supports both class method and instance method invocations.
         """
-        candidates: List[CandidateConfiguration] = []
-        raw_constraints = constraints or request.constraints
+        instance = cls_or_self if isinstance(cls_or_self, CandidateGenerator) else candidate_generator
+        candidates, audit = instance.generate_candidates_with_audit(
+            request=request,
+            expected_attendees=expected_attendees,
+            constraints=constraints,
+            resolved_assumptions=resolved_assumptions,
+        )
+        instance.last_audit = audit
+        CandidateGenerator.last_audit = audit
+        return candidates
 
-        food_req = request.module_context.food if request.module_context else None
-        waste_req = request.module_context.waste if request.module_context else None
+    def generate_candidates_with_audit(
+        self,
+        request: PlanningRequest,
+        expected_attendees: int,
+        constraints: Optional[List[ConstraintBase]] = None,
+        resolved_assumptions: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[List[CandidateConfiguration], CandidateGenerationAudit]:
+        """
+        Generates candidate configurations across bounded decision variables, enforces
+        mandatory constraints, removes duplicates via canonical signatures, and returns
+        both the candidates and a comprehensive generation audit.
+        """
+        audit = CandidateGenerationAudit()
+        raw_constraints = list(constraints or [])
+        if request.constraints:
+            raw_constraints.extend(request.constraints)
 
-        # Detect hard constraints to ensure generated alternatives do not needlessly violate them
+        # ---------------------------------------------------------------------
+        # 1. Detect Mandatory Constraints (Inviolable Domain Boundaries)
+        # ---------------------------------------------------------------------
         requires_veg = any(
             (c.constraint_type == ConstraintType.REQUIRED and ("VEGETARIAN" in (c.value or "").upper() or "VEG" in (c.description or "").upper()))
             or (c.constraint_type == ConstraintType.NOT_ALLOWED and ("NON_VEG" in (c.value or "").upper() or "MEAT" in (c.description or "").upper()))
-            for c in (raw_constraints or [])
-        )
-        prohibits_plastic = any(
-            c.constraint_type == ConstraintType.NOT_ALLOWED and ("PLASTIC" in (c.value or "").upper() or "PLASTIC" in (c.description or "").upper())
-            for c in (raw_constraints or [])
-        )
-
-        # Detect hard constraints to ensure generated alternatives do not needlessly violate them
-        requires_veg = any(
-            (c.constraint_type == ConstraintType.REQUIRED and ("VEGETARIAN" in (c.value or "").upper() or "VEG" in (c.description or "").upper()))
-            or (c.constraint_type == ConstraintType.NOT_ALLOWED and ("NON_VEG" in (c.value or "").upper() or "MEAT" in (c.description or "").upper()))
-            for c in (raw_constraints or [])
+            for c in raw_constraints
         )
         prohibits_veg = any(
             c.constraint_type == ConstraintType.NOT_ALLOWED and "VEG" in (c.value or "").upper()
-            for c in (raw_constraints or [])
+            for c in raw_constraints
         )
         prohibits_plastic = any(
             c.constraint_type == ConstraintType.NOT_ALLOWED and ("PLASTIC" in (c.value or "").upper() or "PLASTIC" in (c.description or "").upper())
-            for c in (raw_constraints or [])
+            for c in raw_constraints
         )
         requires_reusable = any(
-            (c.constraint_type == ConstraintType.REQUIRED and "REUSABLE" in (c.value or "").upper())
-            or (c.constraint_type == ConstraintType.NOT_ALLOWED and "SINGLE_USE" in (c.value or "").upper())
-            for c in (raw_constraints or [])
+            c.constraint_type == ConstraintType.REQUIRED and "REUSABLE" in (c.value or "").upper()
+            for c in raw_constraints
+        )
+        prohibits_single_use = any(
+            c.constraint_type == ConstraintType.NOT_ALLOWED and "SINGLE_USE" in (c.value or "").upper()
+            for c in raw_constraints
+        )
+        prohibits_reusable = any(
+            c.constraint_type == ConstraintType.NOT_ALLOWED and "REUSABLE" in (c.value or "").upper()
+            for c in raw_constraints
         )
 
-        # Prepare vegetarian food configuration if applicable
-        veg_food_req = None
-        is_already_veg = (
-            food_req is not None
-            and (
-                food_req.default_dietary_preference == DietaryPreference.VEGETARIAN
-                and all(
-                    m.dietary_preference in [None, DietaryPreference.VEGETARIAN]
-                    for m in food_req.meals
+        # ---------------------------------------------------------------------
+        # 2. Prepare Base Module Contexts (Deepcopy guarantees request immutability)
+        # ---------------------------------------------------------------------
+        base_food_req = deepcopy(request.module_context.food) if (request.module_context and request.module_context.food) else None
+        base_waste_req = deepcopy(request.module_context.waste) if (request.module_context and request.module_context.waste) else None
+
+        # Disclosure & handling of 0.70 dietary default
+        if base_food_req and base_food_req.default_dietary_preference == DietaryPreference.MIXED:
+            if base_food_req.vegetarian_ratio is None:
+                fallback_val = Decimal(str(DEFAULT_REFERENCE_ASSUMPTIONS.get("dietary_vegetarian_ratio_default", {}).get("value", "0.70")))
+                base_food_req.vegetarian_ratio = fallback_val
+                audit.applied_defaults.append(
+                    AppliedDefaultDisclosure(
+                        parameter="dietary_vegetarian_ratio",
+                        value=fallback_val,
+                        status="APPLICATION_FALLBACK_DISCLOSED",
+                        organizer_override_allowed=True,
+                        description="Default 70% Vegetarian applied for Mixed preference. You can review and adjust this ratio.",
+                    )
                 )
+
+        # ---------------------------------------------------------------------
+        # 3. Construct Discrete Domain Options (Section 6.1 Bounded Domain)
+        # ---------------------------------------------------------------------
+        # 3a. Tableware Options (D_tableware: 100% Reusable, Hybrid 50/50, Single-Use)
+        tableware_options: List[Tuple[str, Optional[WastePlanRequest], str]] = []
+        if base_waste_req and base_waste_req.packaging_items:
+            # Option 1: 100% Reusable Tableware
+            reusable_waste = deepcopy(base_waste_req)
+            for pkg in reusable_waste.packaging_items:
+                tot = self._calculate_item_total_qty(pkg, expected_attendees)
+                pkg.user_reusable_quantity = tot
+                pkg.user_single_use_quantity = Decimal("0")
+            tableware_options.append(("100% Reusable", reusable_waste, "100% washable reusable tableware allocation across all serviceware."))
+
+            # Option 2: Hybrid 50/50 Tableware
+            hybrid_waste = deepcopy(base_waste_req)
+            for pkg in hybrid_waste.packaging_items:
+                tot = self._calculate_item_total_qty(pkg, expected_attendees)
+                reusable_q = (tot * Decimal("0.5")).quantize(Decimal("1"))
+                hybrid_waste_q = tot - reusable_q
+                pkg.user_reusable_quantity = reusable_q
+                pkg.user_single_use_quantity = hybrid_waste_q
+            tableware_options.append(("Hybrid 50/50", hybrid_waste, "Hybrid 50% reusable and 50% disposable serviceware split."))
+
+            # Option 3: Single-Use Disposable Tableware
+            single_use_waste = deepcopy(base_waste_req)
+            for pkg in single_use_waste.packaging_items:
+                tot = self._calculate_item_total_qty(pkg, expected_attendees)
+                pkg.user_single_use_quantity = tot
+                pkg.user_reusable_quantity = Decimal("0")
+            tableware_options.append(("Single-Use", single_use_waste, "100% disposable single-use serviceware procurement."))
+        else:
+            tableware_options.append(("Baseline", deepcopy(base_waste_req) if base_waste_req else None, "Tableware as configured."))
+
+        # 3b. Hydration Options (D_hydration: Bulk Dispenser, Packaged Bottles)
+        hydration_options: List[Tuple[str, str]] = []
+        if base_waste_req and base_waste_req.plastic_items:
+            hydration_options.append(("Bulk Dispenser", "Bulk filtered water carboy dispenser stations, eliminating packaged bottles."))
+            hydration_options.append(("Packaged Bottles", "Standard single-use plastic water bottle procurement."))
+        else:
+            hydration_options.append(("Baseline", "Hydration as configured."))
+
+        # 3c. Catering Menu Options (D_catering_tier: Standard Menu, Plant-Forward Vegetarian)
+        menu_options: List[Tuple[str, Optional[FoodPlanRequest], str]] = []
+        if base_food_req:
+            # Option 1: Standard Organizer Menu (Preserves custom dietary preference and explicit ratio)
+            menu_options.append(("Standard Menu", deepcopy(base_food_req), "Organizer configured menu with preserved portions and dietary ratios."))
+
+            # Option 2: Plant-Forward 100% Vegetarian Menu
+            is_already_all_veg = (
+                base_food_req.default_dietary_preference == DietaryPreference.VEGETARIAN
+                and all(m.dietary_preference in [None, DietaryPreference.VEGETARIAN] for m in base_food_req.meals)
             )
-        )
-        if food_req and not is_already_veg and not prohibits_veg:
-            veg_food_req = deepcopy(food_req)
-            veg_food_req.default_dietary_preference = DietaryPreference.VEGETARIAN
-            veg_food_req.vegetarian_ratio = Decimal("1.00")
-            for m in veg_food_req.meals:
-                m.dietary_preference = DietaryPreference.VEGETARIAN
+            if not is_already_all_veg:
+                veg_menu = deepcopy(base_food_req)
+                veg_menu.default_dietary_preference = DietaryPreference.VEGETARIAN
+                veg_menu.vegetarian_ratio = Decimal("1.00")
+                for m in veg_menu.meals:
+                    m.dietary_preference = DietaryPreference.VEGETARIAN
+                menu_options.append(("Plant-Forward Vegetarian", veg_menu, "100% vegetarian plant-forward catering menu with standard serving weights."))
+        else:
+            menu_options.append(("Baseline", None, "Food as configured."))
 
-        # -----------------------------------------------------------------
-        # 1. Baseline Candidate: Organizer's direct inputs / default assumptions
-        # -----------------------------------------------------------------
-        cand_baseline = CandidateConfiguration(
-            candidate_id="cand_baseline",
-            name="Baseline Configuration",
-            description="Direct planner inputs with standard domain assumption parameters.",
-            food_config=deepcopy(veg_food_req if (requires_veg and veg_food_req) else food_req),
-            waste_config=deepcopy(waste_req),
-            basis_notes=["Organizer inputs and default reference assumptions."],
-        )
-        candidates.append(cand_baseline)
+        # 3d. Equipment & Stations (D_equipment_stations)
+        # Station benchmarks are only varied if explicit verified assumptions exist
+        station_options: List[Dict[str, int]] = [{}]
+        if resolved_assumptions and "water_dispenser_ratio" in resolved_assumptions:
+            ratio_val = resolved_assumptions["water_dispenser_ratio"]
+            if ratio_val and int(ratio_val) > 0:
+                benchmark_dispensers = -(-expected_attendees // int(ratio_val))  # ceiling division
+                station_options = [{"water_dispensers": benchmark_dispensers}]
 
-        # -----------------------------------------------------------------
-        # 2. Maximum Reusable Packaging Candidate
-        # -----------------------------------------------------------------
-        if waste_req and waste_req.packaging_items:
-            reusable_waste_req = deepcopy(waste_req)
-            for pkg in reusable_waste_req.packaging_items:
-                if pkg.calculation_basis == CalculationBasis.PER_PERSON:
-                    pkg.user_reusable_quantity = Decimal(expected_attendees) * (pkg.units_per_basis or Decimal("1"))
-                    pkg.user_single_use_quantity = Decimal("0")
-                elif pkg.calculation_basis == CalculationBasis.PER_EVENT:
-                    pkg.user_reusable_quantity = pkg.units_per_basis or Decimal("1")
-                    pkg.user_single_use_quantity = Decimal("0")
-                elif pkg.calculation_basis == CalculationBasis.CUSTOM and pkg.user_total_quantity:
-                    pkg.user_reusable_quantity = pkg.user_total_quantity
-                    pkg.user_single_use_quantity = Decimal("0")
+        # ---------------------------------------------------------------------
+        # 4. Combinatorial Candidate Exploration & Hard Constraint Filtering
+        # ---------------------------------------------------------------------
+        cartesian_count = len(tableware_options) * len(hydration_options) * len(menu_options) * len(station_options)
+        has_baseline = (base_food_req is not None or base_waste_req is not None)
+        audit.total_domain_size = cartesian_count + (1 if has_baseline else 0)
+        raw_generated: List[CandidateConfiguration] = []
 
-            candidates.append(
-                CandidateConfiguration(
-                    candidate_id="cand_max_reusable",
-                    name="High-Reusability Packaging",
-                    description="Maximizes washable, reusable plates, cups, and cutlery to eliminate single-use packaging.",
-                    food_config=deepcopy(veg_food_req if (requires_veg and veg_food_req) else food_req),
-                    waste_config=reusable_waste_req,
-                    basis_notes=["100% reusable packaging configured across all catering items."],
+        # 4a. Evaluate Organizer Baseline Candidate (representing direct inputs)
+        if has_baseline:
+            audit.generated_count += 1
+            cand_id = "cand_baseline"
+            violates_baseline = False
+            if requires_veg:
+                has_non_veg = (
+                    base_food_req is not None
+                    and (
+                        base_food_req.default_dietary_preference != DietaryPreference.VEGETARIAN
+                        or any(m.dietary_preference not in [None, DietaryPreference.VEGETARIAN] for m in base_food_req.meals)
+                    )
                 )
-            )
+                if has_non_veg:
+                    audit.rejected_count += 1
+                    audit.rejected_candidates.append(
+                        RejectedCandidate(
+                            candidate_id=cand_id,
+                            name="Baseline Configuration",
+                            reason="Violates mandatory vegetarian requirement: contains non-vegetarian meal components.",
+                            constraint_type="REQUIRED",
+                            constraint_description="Vegetarian catering mandatory",
+                        )
+                    )
+                    violates_baseline = True
 
-        # -----------------------------------------------------------------
-        # 3. Plastic Minimization Candidate
-        # -----------------------------------------------------------------
-        if waste_req and waste_req.plastic_items:
-            plastic_min_req = deepcopy(waste_req)
-            for plastic in plastic_min_req.plastic_items:
-                plastic.user_override_quantity = Decimal("0")
-                plastic.participation_rate = Decimal("0.0")
-
-            candidates.append(
-                CandidateConfiguration(
-                    candidate_id="cand_plastic_min",
-                    name="Plastic-Free Water & Service",
-                    description="Replaces disposable plastic bottles and cups with refillable stations and bulk dispensers.",
-                    food_config=deepcopy(veg_food_req if (requires_veg and veg_food_req) else food_req),
-                    waste_config=plastic_min_req,
-                    basis_notes=["Elimination of single-use plastic bottles via refillable bulk water stations."],
+            if not violates_baseline and prohibits_veg:
+                is_all_veg = (
+                    base_food_req is not None
+                    and base_food_req.default_dietary_preference == DietaryPreference.VEGETARIAN
+                    and all(m.dietary_preference in [None, DietaryPreference.VEGETARIAN] for m in base_food_req.meals)
                 )
-            )
+                if is_all_veg:
+                    audit.rejected_count += 1
+                    audit.rejected_candidates.append(
+                        RejectedCandidate(
+                            candidate_id=cand_id,
+                            name="Baseline Configuration",
+                            reason="Violates constraint prohibiting 100% vegetarian menu.",
+                            constraint_type="NOT_ALLOWED",
+                            constraint_description="Vegetarian menu prohibited",
+                        )
+                    )
+                    violates_baseline = True
 
-        # -----------------------------------------------------------------
-        # 4. Budget Saver Candidate: Economical Food, Bulk Hydration, Cost-Effective Serviceware
-        # -----------------------------------------------------------------
-        budget_waste_req = deepcopy(waste_req) if waste_req else None
-        if budget_waste_req:
-            # Transition single-use bottled water to bulk water station (saves ₹7/person)
-            if budget_waste_req.plastic_items:
-                for plastic in budget_waste_req.plastic_items:
-                    plastic.user_override_quantity = Decimal("0")
-                    plastic.participation_rate = Decimal("0.0")
-
-            # If reusable is not strictly required, use economical serviceware (single-use disposables)
-            if not requires_reusable and budget_waste_req.packaging_items:
-                for pkg in budget_waste_req.packaging_items:
-                    if pkg.calculation_basis == CalculationBasis.PER_PERSON:
-                        pkg.user_single_use_quantity = Decimal(expected_attendees) * (pkg.units_per_basis or Decimal("1"))
-                        pkg.user_reusable_quantity = Decimal("0")
-                    elif pkg.calculation_basis == CalculationBasis.PER_EVENT:
-                        pkg.user_single_use_quantity = pkg.units_per_basis or Decimal("1")
-                        pkg.user_reusable_quantity = Decimal("0")
-                    elif pkg.calculation_basis == CalculationBasis.CUSTOM and pkg.user_total_quantity:
-                        pkg.user_single_use_quantity = pkg.user_total_quantity
-                        pkg.user_reusable_quantity = Decimal("0")
-
-        candidates.append(
-            CandidateConfiguration(
-                candidate_id="cand_budget_saver",
-                name="Budget-Optimized Plan",
-                description="Minimizes financial expenditure through economical bulk hydration, lower-cost plant-forward catering, and cost-effective serviceware.",
-                food_config=deepcopy(veg_food_req if veg_food_req else food_req),
-                waste_config=budget_waste_req,
-                basis_notes=[
-                    "Cost-effective bulk water hydration stations.",
-                    "Plant-forward catering menu with standard serving portions where permitted.",
-                    "Economical serviceware procurement.",
-                ],
-            )
-        )
-
-        # -----------------------------------------------------------------
-        # 5. Balanced Candidate: Pragmatic Cost/Sustainability Equilibrium
-        # -----------------------------------------------------------------
-        balanced_waste_req = deepcopy(waste_req) if waste_req else None
-        if balanced_waste_req:
-            # Eliminate disposable plastic bottles via bulk hydration
-            if balanced_waste_req.plastic_items:
-                for plastic in balanced_waste_req.plastic_items:
-                    plastic.user_override_quantity = Decimal("0")
-                    plastic.participation_rate = Decimal("0.0")
-
-            # Balanced serviceware split (50% reusable, 50% single-use)
-            if balanced_waste_req.packaging_items:
-                for pkg in balanced_waste_req.packaging_items:
-                    if requires_reusable:
-                        if pkg.calculation_basis == CalculationBasis.PER_PERSON:
-                            pkg.user_reusable_quantity = Decimal(expected_attendees) * (pkg.units_per_basis or Decimal("1"))
-                            pkg.user_single_use_quantity = Decimal("0")
-                    else:
-                        if pkg.calculation_basis == CalculationBasis.PER_PERSON:
-                            total_q = Decimal(expected_attendees) * (pkg.units_per_basis or Decimal("1"))
-                            pkg.user_reusable_quantity = (total_q * Decimal("0.5")).quantize(Decimal("1"))
-                            pkg.user_single_use_quantity = total_q - pkg.user_reusable_quantity
-                        elif pkg.calculation_basis == CalculationBasis.PER_EVENT:
-                            total_q = pkg.units_per_basis or Decimal("1")
-                            pkg.user_reusable_quantity = (total_q * Decimal("0.5")).quantize(Decimal("1"))
-                            pkg.user_single_use_quantity = total_q - pkg.user_reusable_quantity
-                        elif pkg.calculation_basis == CalculationBasis.CUSTOM and pkg.user_total_quantity:
-                            total_q = pkg.user_total_quantity
-                            pkg.user_reusable_quantity = (total_q * Decimal("0.5")).quantize(Decimal("1"))
-                            pkg.user_single_use_quantity = total_q - pkg.user_reusable_quantity
-
-        candidates.append(
-            CandidateConfiguration(
-                candidate_id="cand_balanced",
-                name="Balanced Plan",
-                description="Balances expenditure and waste reduction using bulk hydration and a hybrid reusable/single-use serviceware split.",
-                food_config=deepcopy(veg_food_req if veg_food_req else food_req),
-                waste_config=balanced_waste_req,
-                basis_notes=[
-                    "Bulk water hydration station eliminating disposable plastic bottles.",
-                    "Balanced reusable and disposable serviceware distribution.",
-                ],
-            )
-        )
-
-        if veg_food_req and not requires_veg:
-            candidates.append(
-                CandidateConfiguration(
-                    candidate_id="cand_balanced_standard_menu",
-                    name="Balanced Plan (Standard Catering)",
-                    description="Balances expenditure and waste reduction using bulk hydration and a hybrid reusable/single-use serviceware split with standard menu catering.",
-                    food_config=deepcopy(food_req),
-                    waste_config=deepcopy(balanced_waste_req),
-                    basis_notes=[
-                        "Standard organizer catering menu.",
-                        "Bulk water hydration station eliminating disposable plastic bottles.",
-                        "Balanced reusable and disposable serviceware distribution.",
-                    ],
+            if not violates_baseline and (requires_reusable or prohibits_single_use):
+                has_disposables = (
+                    base_waste_req is not None
+                    and base_waste_req.packaging_items
+                    and any(
+                        p.user_single_use_quantity is not None and p.user_single_use_quantity > Decimal("0")
+                        for p in base_waste_req.packaging_items
+                    )
                 )
-            )
+                if has_disposables:
+                    audit.rejected_count += 1
+                    audit.rejected_candidates.append(
+                        RejectedCandidate(
+                            candidate_id=cand_id,
+                            name="Baseline Configuration",
+                            reason="Violates mandatory reusable tableware requirement.",
+                            constraint_type="REQUIRED" if requires_reusable else "NOT_ALLOWED",
+                            constraint_description="Reusable tableware required" if requires_reusable else "Single-use items prohibited",
+                        )
+                    )
+                    violates_baseline = True
 
-        # -----------------------------------------------------------------
-        # 6. Sustainability-Focused Candidate: 100% Reusable + Zero Plastic + Plant-Forward
-        # -----------------------------------------------------------------
-        eco_waste_req = deepcopy(waste_req) if waste_req else None
-        if eco_waste_req:
-            if eco_waste_req.packaging_items:
-                for pkg in eco_waste_req.packaging_items:
-                    if pkg.calculation_basis == CalculationBasis.PER_PERSON:
-                        pkg.user_reusable_quantity = Decimal(expected_attendees) * (pkg.units_per_basis or Decimal("1"))
-                        pkg.user_single_use_quantity = Decimal("0")
-                    elif pkg.calculation_basis == CalculationBasis.PER_EVENT:
-                        pkg.user_reusable_quantity = pkg.units_per_basis or Decimal("1")
-                        pkg.user_single_use_quantity = Decimal("0")
-                    elif pkg.calculation_basis == CalculationBasis.CUSTOM and pkg.user_total_quantity:
-                        pkg.user_reusable_quantity = pkg.user_total_quantity
-                        pkg.user_single_use_quantity = Decimal("0")
+            if not violates_baseline and prohibits_plastic:
+                has_plastic = (
+                    base_waste_req is not None
+                    and base_waste_req.plastic_items
+                    and any(
+                        (pl.user_override_quantity is not None and pl.user_override_quantity > Decimal("0"))
+                        or (pl.participation_rate is not None and pl.participation_rate > Decimal("0"))
+                        for pl in base_waste_req.plastic_items
+                    )
+                )
+                if has_plastic:
+                    audit.rejected_count += 1
+                    audit.rejected_candidates.append(
+                        RejectedCandidate(
+                            candidate_id=cand_id,
+                            name="Baseline Configuration",
+                            reason="Violates mandatory plastic ban: packaged plastic items prohibited.",
+                            constraint_type="NOT_ALLOWED",
+                            constraint_description="Plastic prohibited",
+                        )
+                    )
+                    violates_baseline = True
 
-            if eco_waste_req.plastic_items:
-                for plastic in eco_waste_req.plastic_items:
-                    plastic.user_override_quantity = Decimal("0")
-                    plastic.participation_rate = Decimal("0.0")
+            if not violates_baseline:
+                raw_generated.append(
+                    CandidateConfiguration(
+                        candidate_id=cand_id,
+                        name="Baseline Configuration",
+                        description="Organizer default choices with baseline configured parameters.",
+                        food_config=deepcopy(base_food_req),
+                        waste_config=deepcopy(base_waste_req),
+                        menu_tier="Organizer Baseline",
+                        tableware_policy="Baseline",
+                        hydration_policy="Baseline",
+                        equipment_stations={},
+                        basis_notes=["Organizer direct inputs and default reference assumptions."],
+                    )
+                )
 
-        candidates.append(
-            CandidateConfiguration(
-                candidate_id="cand_holistic_eco",
-                name="Holistic Sustainable (Zero-Waste & Plant-Forward)",
-                description="Combines plant-forward catering with 100% reusable tableware and zero disposable plastics.",
-                food_config=deepcopy(veg_food_req if veg_food_req else food_req),
-                waste_config=eco_waste_req,
-                basis_notes=[
-                    "100% vegetarian plant-forward catering menu.",
-                    "100% reusable packaging serviceware.",
-                    "Zero disposable plastic items via bulk refill stations.",
-                ],
-            )
-        )
+        # 4b. Evaluate Combinatorial Decision Space
+        candidate_index = 0
+        for tableware_name, tableware_waste, tableware_desc in tableware_options:
+            for hydration_name, hydration_desc in hydration_options:
+                for menu_name, menu_food, menu_desc in menu_options:
+                    for stations in station_options:
+                        candidate_index += 1
+                        audit.generated_count += 1
 
-        # -----------------------------------------------------------------
-        # Deduplication: Remove candidates with identical configurations
-        # -----------------------------------------------------------------
+                        if tableware_name == "100% Reusable" and hydration_name in ["Packaged Bottles", "Baseline"] and menu_name in ["Standard Menu", "Baseline"]:
+                            cand_id = "cand_max_reusable"
+                        elif tableware_name in ["Single-Use", "Baseline"] and hydration_name == "Bulk Dispenser" and menu_name in ["Standard Menu", "Baseline"]:
+                            cand_id = "cand_plastic_min"
+                        elif tableware_name == "Single-Use" and hydration_name == "Bulk Dispenser" and menu_name == "Plant-Forward Vegetarian":
+                            cand_id = "cand_budget_saver"
+                        elif tableware_name == "Hybrid 50/50" and hydration_name == "Bulk Dispenser" and menu_name == "Plant-Forward Vegetarian":
+                            cand_id = "cand_balanced"
+                        elif tableware_name == "100% Reusable" and hydration_name == "Bulk Dispenser" and menu_name == "Plant-Forward Vegetarian":
+                            cand_id = "cand_holistic_eco"
+                        else:
+                            cand_id = f"cand_{candidate_index}"
+
+                        # Build candidate waste configuration merging tableware and hydration choices
+                        cand_waste = deepcopy(tableware_waste) if tableware_waste else None
+                        if cand_waste and cand_waste.plastic_items:
+                            if hydration_name == "Bulk Dispenser":
+                                for plastic in cand_waste.plastic_items:
+                                    plastic.user_override_quantity = Decimal("0")
+                                    plastic.participation_rate = Decimal("0.0")
+                            elif hydration_name == "Packaged Bottles":
+                                for plastic in cand_waste.plastic_items:
+                                    plastic.user_override_quantity = Decimal(expected_attendees)
+                                    plastic.participation_rate = Decimal("1.0")
+
+                        # Hard Constraint Verification
+                        # Rule 1: Vegetarian Mandate
+                        if requires_veg:
+                            has_non_veg = (
+                                menu_food is not None
+                                and (
+                                    menu_food.default_dietary_preference != DietaryPreference.VEGETARIAN
+                                    or any(m.dietary_preference not in [None, DietaryPreference.VEGETARIAN] for m in menu_food.meals)
+                                )
+                            )
+                            if has_non_veg:
+                                audit.rejected_count += 1
+                                audit.rejected_candidates.append(
+                                    RejectedCandidate(
+                                        candidate_id=cand_id,
+                                        name=f"{tableware_name} + {hydration_name} ({menu_name})",
+                                        reason="Violates mandatory vegetarian requirement: contains non-vegetarian meal components.",
+                                        constraint_type="REQUIRED",
+                                        constraint_description="Vegetarian catering mandatory",
+                                    )
+                                )
+                                continue
+
+                        # Rule 2: Vegetarian Prohibition
+                        if prohibits_veg and menu_name == "Plant-Forward Vegetarian":
+                            audit.rejected_count += 1
+                            audit.rejected_candidates.append(
+                                RejectedCandidate(
+                                    candidate_id=cand_id,
+                                    name=f"{tableware_name} + {hydration_name} ({menu_name})",
+                                    reason="Violates constraint prohibiting 100% vegetarian menu.",
+                                    constraint_type="NOT_ALLOWED",
+                                    constraint_description="Vegetarian menu prohibited",
+                                )
+                            )
+                            continue
+
+                        # Rule 3: Single-Use Tableware Prohibition / Reusable Requirement
+                        if requires_reusable:
+                            has_disposables = (
+                                tableware_name in ["Single-Use", "Hybrid 50/50"]
+                                or (
+                                    cand_waste is not None
+                                    and cand_waste.packaging_items
+                                    and any(
+                                        p.user_single_use_quantity is not None and p.user_single_use_quantity > Decimal("0")
+                                        for p in cand_waste.packaging_items
+                                    )
+                                )
+                            )
+                            if has_disposables or tableware_name == "Single-Use":
+                                audit.rejected_count += 1
+                                audit.rejected_candidates.append(
+                                    RejectedCandidate(
+                                        candidate_id=cand_id,
+                                        name=f"{tableware_name} + {hydration_name} ({menu_name})",
+                                        reason="Violates mandatory reusable tableware requirement.",
+                                        constraint_type="REQUIRED",
+                                        constraint_description="Reusable tableware required",
+                                    )
+                                )
+                                continue
+
+                        if prohibits_single_use:
+                            has_disposables = (
+                                tableware_name in ["Single-Use", "Hybrid 50/50"]
+                                or (
+                                    cand_waste is not None
+                                    and cand_waste.packaging_items
+                                    and any(
+                                        p.user_single_use_quantity is not None and p.user_single_use_quantity > Decimal("0")
+                                        for p in cand_waste.packaging_items
+                                    )
+                                )
+                            )
+                            if has_disposables:
+                                audit.rejected_count += 1
+                                audit.rejected_candidates.append(
+                                    RejectedCandidate(
+                                        candidate_id=cand_id,
+                                        name=f"{tableware_name} + {hydration_name} ({menu_name})",
+                                        reason="Violates prohibition on single-use disposables.",
+                                        constraint_type="NOT_ALLOWED",
+                                        constraint_description="Single-use items prohibited",
+                                    )
+                                )
+                                continue
+
+                        if prohibits_reusable and tableware_name in ["100% Reusable", "Hybrid 50/50"]:
+                            audit.rejected_count += 1
+                            audit.rejected_candidates.append(
+                                RejectedCandidate(
+                                    candidate_id=cand_id,
+                                    name=f"{tableware_name} + {hydration_name} ({menu_name})",
+                                    reason="Violates prohibition on reusable washware.",
+                                    constraint_type="NOT_ALLOWED",
+                                    constraint_description="Reusable items prohibited",
+                                )
+                            )
+                            continue
+
+                        # Rule 4: Plastic Prohibition
+                        if prohibits_plastic:
+                            has_plastic = (
+                                hydration_name == "Packaged Bottles"
+                                or (
+                                    cand_waste is not None
+                                    and cand_waste.plastic_items
+                                    and any(
+                                        (pl.user_override_quantity is not None and pl.user_override_quantity > Decimal("0"))
+                                        or (pl.participation_rate is not None and pl.participation_rate > Decimal("0"))
+                                        for pl in cand_waste.plastic_items
+                                    )
+                                )
+                            )
+                            if has_plastic:
+                                audit.rejected_count += 1
+                                audit.rejected_candidates.append(
+                                    RejectedCandidate(
+                                        candidate_id=cand_id,
+                                        name=f"{tableware_name} + {hydration_name} ({menu_name})",
+                                        reason="Violates mandatory plastic ban: packaged plastic items prohibited.",
+                                        constraint_type="NOT_ALLOWED",
+                                        constraint_description="Plastic prohibited",
+                                    )
+                                )
+                                continue
+
+                        # Surviving Candidate Configuration
+                        basis_notes = [tableware_desc, hydration_desc, menu_desc]
+                        if stations:
+                            basis_notes.append(f"Station allocation: {stations}")
+
+                        cand = CandidateConfiguration(
+                            candidate_id=cand_id,
+                            name=f"{tableware_name} + {hydration_name} ({menu_name})",
+                            description=f"Candidate configuration combining {tableware_name.lower()} tableware, {hydration_name.lower()} hydration, and {menu_name.lower()}.",
+                            food_config=deepcopy(menu_food),
+                            waste_config=cand_waste,
+                            menu_tier=menu_name,
+                            tableware_policy=tableware_name,
+                            hydration_policy=hydration_name,
+                            equipment_stations=stations,
+                            basis_notes=basis_notes,
+                        )
+                        raw_generated.append(cand)
+
+        # ---------------------------------------------------------------------
+        # 5. Deduplication via Canonical Decision Vector Signatures
+        # ---------------------------------------------------------------------
         unique_candidates: List[CandidateConfiguration] = []
-        seen_fingerprints = set()
+        seen_signatures: Set[str] = set()
 
-        for cand in candidates:
-            # Fingerprint based on serialized configs
-            f_dump = cand.food_config.model_dump_json() if cand.food_config else ""
-            w_dump = cand.waste_config.model_dump_json() if cand.waste_config else ""
-            fp = (f_dump, w_dump)
-
-            if fp not in seen_fingerprints:
-                seen_fingerprints.add(fp)
+        for cand in raw_generated:
+            sig = compute_canonical_signature(cand)
+            cand.configuration_signature = sig
+            if sig in seen_signatures:
+                audit.deduplicated_count += 1
+            else:
+                seen_signatures.add(sig)
                 unique_candidates.append(cand)
 
-        return unique_candidates
+        audit.surviving_count = len(unique_candidates)
+        self.last_audit = audit
+        CandidateGenerator.last_audit = audit
+        return unique_candidates, audit
+
+    @staticmethod
+    def _calculate_item_total_qty(item: PackagingItemInput, attendees: int) -> Decimal:
+        """Determines total required quantity for an item without modifying units."""
+        if item.calculation_basis == CalculationBasis.PER_PERSON:
+            return Decimal(attendees) * (item.units_per_basis or Decimal("1"))
+        if item.calculation_basis == CalculationBasis.PER_EVENT:
+            return item.units_per_basis or Decimal("1")
+        if item.calculation_basis == CalculationBasis.CUSTOM and item.user_total_quantity:
+            return item.user_total_quantity
+        return Decimal(attendees)
 
 
 candidate_generator = CandidateGenerator()

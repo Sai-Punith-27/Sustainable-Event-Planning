@@ -214,6 +214,15 @@ class EventCostItem(BaseModel):
     currency: str = Field(default="INR", max_length=10, description="Currency ISO code")
     calculation_explanation: str = Field(default="", description="Clear, readable explanation of the formula and source used")
 
+    # Milestone 3.2.5 Interval & Deduplication attributes
+    shared_cost_key: Optional[str] = Field(default=None, description="Explicit identity for shared fixed costs to prevent accidental deduplication merge")
+    has_explicit_id: bool = Field(default=False, description="True if item_id was explicitly provided by creator")
+    lower_unit_price: Optional[Decimal] = Field(default=None, ge=0, description="Defensible lower bound unit price")
+    upper_unit_price: Optional[Decimal] = Field(default=None, ge=0, description="Defensible upper bound unit price (None = unbounded)")
+    lower_cost: Optional[Decimal] = Field(default=None, ge=0, description="Computed lower bound cost")
+    upper_cost: Optional[Decimal] = Field(default=None, ge=0, description="Computed upper bound cost (None = unbounded)")
+    uncertainty_basis: Optional[str] = Field(default=None, description="Provenance rationale for the uncertainty interval")
+
     # Backward-compatibility alias attributes
     description: Optional[str] = None
     amount: Optional[Decimal] = None
@@ -285,11 +294,31 @@ class EventCostItem(BaseModel):
         if values.get("unit_price") is None:
             values["unit_price"] = values.get("total_cost", Decimal("0.00"))
 
-        # 5. Generate deterministic item_id if empty
+        # 5. Check explicit item_id or generate deterministic item_id
+        if "has_explicit_id" not in values or values["has_explicit_id"] is None:
+            values["has_explicit_id"] = bool(values.get("item_id"))
         if not values.get("item_id"):
             cat_part = str(values.get("category", "EXPENSE")).upper().replace(" ", "_")
             name_part = re.sub(r"[^A-Za-z0-9_]+", "_", str(values.get("item_name", "ITEM")).upper()).strip("_")
             values["item_id"] = f"{cat_part}_{name_part}"
+
+        # 6. Harmonize lower_cost and upper_cost
+        qty = values.get("quantity", Decimal("1.00"))
+        try:
+            qty_dec = Decimal(str(qty))
+        except Exception:
+            qty_dec = Decimal("1.00")
+
+        if values.get("lower_cost") is None and values.get("lower_unit_price") is not None:
+            try:
+                values["lower_cost"] = (qty_dec * Decimal(str(values["lower_unit_price"]))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            except Exception:
+                pass
+        if values.get("upper_cost") is None and values.get("upper_unit_price") is not None:
+            try:
+                values["upper_cost"] = (qty_dec * Decimal(str(values["upper_unit_price"]))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            except Exception:
+                pass
 
         return values
 
@@ -370,3 +399,66 @@ class CostSummaryResult(BaseModel):
         elif est_tot is None and tot is not None:
             values["total_estimated_cost"] = tot
         return values
+
+
+class UncertaintyBasis(str, Enum):
+    """Provenance and rationale for cost uncertainty intervals."""
+    CONFIRMED_CONTRACT = "CONFIRMED_CONTRACT"
+    USER_CONFIRMED = "USER_CONFIRMED"
+    CATALOG_DOCUMENTED_RANGE = "CATALOG_DOCUMENTED_RANGE"
+    UNBOUNDED_REFERENCE = "UNBOUNDED_REFERENCE"
+    HISTORICAL_DESCRIPTIVE_SAMPLE = "HISTORICAL_DESCRIPTIVE_SAMPLE"
+    INSUFFICIENT_SAMPLE_UNBOUNDED = "INSUFFICIENT_SAMPLE_UNBOUNDED"
+    UNBOUNDED_HEURISTIC = "UNBOUNDED_HEURISTIC"
+    UNPRICED_DEPENDENCY = "UNPRICED_DEPENDENCY"
+
+
+class CostInterval(BaseModel):
+    """
+    Standardized uncertainty interval [lower_bound, point_estimate, upper_bound].
+    upper_bound is None when unbounded (+inf).
+    Never uses arbitrary scaling ratios (e.g. 0.90 / 1.10).
+    """
+    lower_bound: Decimal = Field(..., ge=0, description="Guaranteed or defensible minimum cost")
+    point_estimate: Optional[Decimal] = Field(default=None, ge=0, description="Baseline point estimate")
+    upper_bound: Optional[Decimal] = Field(default=None, ge=0, description="Defensible upper bound (None = unbounded/inf)")
+    uncertainty_basis: UncertaintyBasis
+    explanation: str
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
+
+class CandidateCostEvidence(BaseModel):
+    """
+    Disaggregated cost evidence for whole-event candidate evaluation.
+    Guarantees zero double-counting of shared fixed costs or taxes.
+    Captures 8 primary evidence fields and full audit breakdowns.
+    """
+    # 8 Primary Evidence Fields
+    verified_cost_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Exact pre-tax sum of legally confirmed quote/user-verified items")
+    estimated_lower_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Sum of defensible lower bounds of estimated/reference items")
+    estimated_point_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Sum of point estimates of estimated/reference items")
+    known_cost_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Total pre-tax subtotal of all priced items (verified + estimated point)")
+    unpriced_mandatory_dependencies: List[str] = Field(default_factory=list, description="Mandatory items lacking price resolution")
+    total_lower_bound: Decimal = Field(default=Decimal("0.00"), ge=0, description="Guaranteed mathematical minimum spend across priced items")
+    total_point_estimate: Optional[Decimal] = Field(default=None, ge=0, description="Best point estimate (None if unpriced dependencies exist)")
+    total_upper_bound: Optional[Decimal] = Field(default=None, ge=0, description="Guaranteed mathematical ceiling (None if unpriced or unhedged items exist)")
+
+    # Accounting & Deduplication Breakdown
+    shared_fixed_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Deduplicated shared fixed costs subtotal")
+    candidate_variable_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Candidate-specific variable items subtotal")
+    taxable_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Subtotal of taxable line items")
+    tax_exempt_subtotal: Decimal = Field(default=Decimal("0.00"), ge=0, description="Subtotal of tax-exempt line items")
+    tax_lower: Decimal = Field(default=Decimal("0.00"), ge=0, description="Taxes calculated on lower bound subtotal")
+    tax_point: Decimal = Field(default=Decimal("0.00"), ge=0, description="Taxes calculated on point estimate subtotal")
+    tax_upper: Optional[Decimal] = Field(default=None, ge=0, description="Taxes calculated on upper bound subtotal")
+    fees_amount: Decimal = Field(default=Decimal("0.00"), ge=0, description="Flat mandatory administrative/platform fees")
+    contingency_amount: Decimal = Field(default=Decimal("0.00"), ge=0, description="Configured contingency buffer on point estimate")
+
+    # Audit & Status Flags
+    is_fully_priced: bool = Field(default=True, description="True if unpriced_mandatory_dependencies is empty")
+    has_unbounded_components: bool = Field(default=False, description="True if any priced item lacks a finite upper bound")
+    price_sources_used: List[str] = Field(default_factory=list, description="Price provenance categories present in this candidate")
+
+    model_config = ConfigDict(extra="allow", populate_by_name=True)
+
