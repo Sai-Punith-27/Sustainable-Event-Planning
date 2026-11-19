@@ -10,6 +10,11 @@ from backend.app.api.routes.assumptions import router as assumptions_router
 from backend.app.api.routes.planning import router as planning_router
 from backend.app.api.routes.pricing import router as pricing_router
 from backend.app.api.routes.recommendations import router as recommendations_router
+from backend.app.api.routes.auth import router as auth_router
+from backend.app.api.routes.setup import router as setup_router
+from backend.app.api.routes.invitations import router as invitations_router
+from backend.app.api.routes.memberships import router as memberships_router
+from backend.app.api.routes.admin import router as admin_router
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -47,3 +52,8 @@ app.include_router(planning_router, prefix=api_v1_prefix)
 app.include_router(pricing_router, prefix=api_v1_prefix)
 app.include_router(recommendations_router, prefix=api_v1_prefix)
 app.include_router(recommendations_router, prefix=f"{api_v1_prefix}/planning")
+app.include_router(auth_router, prefix=api_v1_prefix)
+app.include_router(setup_router, prefix=api_v1_prefix)
+app.include_router(invitations_router, prefix=api_v1_prefix)
+app.include_router(memberships_router, prefix=api_v1_prefix)
+app.include_router(admin_router, prefix=api_v1_prefix)

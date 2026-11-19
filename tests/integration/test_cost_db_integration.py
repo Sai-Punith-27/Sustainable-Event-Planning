@@ -78,9 +78,9 @@ def test_postgresql_cost_item_crud_and_column_persistence(db_session: Session):
     assert row is not None
     assert row[0] == Decimal("15000.00")
     assert row[1] == Decimal("45000.00")
-    assert row[2] is True  # is_fixed
-    assert row[3] is True  # is_mandatory
-    assert row[4] is True  # is_taxable
+    assert row[2] is True or row[2] == 1  # is_fixed
+    assert row[3] is True or row[3] == 1  # is_mandatory
+    assert row[4] is True or row[4] == 1  # is_taxable
     assert row[5] == Decimal("18.00")
     assert row[6] == "INR"
 

@@ -13,8 +13,24 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     LOG_LEVEL: str = "INFO"
 
-    # Security
+    # Security & Authentication
     SECRET_KEY: str = "change_this_to_a_secure_random_key_in_production"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ISSUER: str = "ecoplan-auth"
+    JWT_AUDIENCE: str = "ecoplan-app"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    REFRESH_COOKIE_NAME: str = "ecoplan_refresh"
+    REFRESH_COOKIE_PATH: str = "/api/v1/auth"
+    REFRESH_COOKIE_SAMESITE: str = "lax"
+    REFRESH_COOKIE_SECURE: bool = False
+    TOKEN_ENCRYPTION_KEY: str = "0123456789abcdef0123456789abcdef"  # 32-byte AES-256 key for grace window
+    BOOTSTRAP_SECRET_KEY: str = "change_this_to_a_secure_bootstrap_key_in_production"
+    INVITATION_EXPIRE_DAYS: int = 7
+    AUDIT_LOG_RETENTION_DAYS: int = 365
+    LOGIN_RATE_LIMIT_DELAY_SECONDS: float = 1.0
+    LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 5
+    LOGIN_LOCKOUT_MINUTES: int = 15
     ALLOWED_ORIGINS: Union[List[str], str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",

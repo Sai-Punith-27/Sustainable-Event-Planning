@@ -6,6 +6,12 @@ from backend.app.models.constraint import Constraint
 from backend.app.models.assumption import Assumption
 from backend.app.models.plan import Plan
 from backend.app.models.pricing import ReferencePrice
+from backend.app.models.user import User
+from backend.app.models.token import RefreshToken
+from backend.app.models.institution import Institution
+from backend.app.models.membership import InstitutionMembership
+from backend.app.models.invitation import Invitation
+from backend.app.models.audit import MembershipAuditLog
 
 __all__ = [
     "Base",
@@ -16,4 +22,10 @@ __all__ = [
     "Assumption",
     "Plan",
     "ReferencePrice",
+    "User",
+    "RefreshToken",
+    "Institution",
+    "InstitutionMembership",
+    "Invitation",
+    "MembershipAuditLog",
 ]

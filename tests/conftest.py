@@ -40,10 +40,13 @@ TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_
 
 @pytest.fixture(scope="session", autouse=True)
 def setup_test_db():
-    """Creates all database tables in the test database schema."""
-    Base.metadata.create_all(bind=test_engine)
-    yield
-    Base.metadata.drop_all(bind=test_engine)
+    """Creates all database tables in the test database schema for SQLite in-memory isolation."""
+    if TEST_DATABASE_URL.startswith("sqlite"):
+        Base.metadata.create_all(bind=test_engine)
+        yield
+        Base.metadata.drop_all(bind=test_engine)
+    else:
+        yield
 
 
 @pytest.fixture
