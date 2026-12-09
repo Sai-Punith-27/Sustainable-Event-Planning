@@ -18,14 +18,19 @@ from backend.app.api.dependencies.auth import (
 )
 from backend.app.core.config import settings
 from backend.app.core.database import get_db
+from backend.app.core.network import get_client_ip
+from backend.app.core.rate_limit import rate_limit_dev_login, rate_limit_refresh
+from backend.app.core.security_config import is_dev_login_enabled
 from backend.app.models.user import User
 from backend.app.schemas.auth import (
+    DevAuthStatusResponse,
+    DevLoginRequest,
     LoginRequest,
     LogoutResponse,
     TokenResponse,
     UserProfileResponse,
 )
-from backend.app.services.auth_service import auth_service
+from backend.app.services.auth_service import _has_table, auth_service
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -44,7 +49,7 @@ def login(
     db: Session = Depends(get_db),
 ) -> TokenResponse:
     """Authenticates user with rate limiting and constant-time password verification."""
-    client_ip = request.client.host if request.client else "127.0.0.1"
+    client_ip = get_client_ip(request)
 
     user = auth_service.authenticate_user(
         db=db,
@@ -67,13 +72,59 @@ def login(
     )
 
 
+@router.get(
+    "/dev-status",
+    response_model=DevAuthStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Check Development Login Availability",
+    description="Returns whether development-only testing login is active in the current environment.",
+)
+def get_dev_auth_status() -> DevAuthStatusResponse:
+    """Reports non-sensitive availability flag for development-mode login UI."""
+    return DevAuthStatusResponse(development_login_enabled=is_dev_login_enabled())
+
+
+@router.post(
+    "/dev-login",
+    response_model=TokenResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Development Testing Login (Development Mode Only)",
+    description="Development-only authentication endpoint allowing entry with any valid email and non-empty password into an unprivileged STUDENT_ORGANIZER sandbox context when ENVIRONMENT=development.",
+    dependencies=[Depends(rate_limit_dev_login)],
+)
+def dev_login(
+    login_in: DevLoginRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    """
+    Authenticates temporary development testing accounts solely when
+    ENVIRONMENT=development. Rejected with 403 in staging/production/test.
+    """
+    user = auth_service.authenticate_dev_user(
+        db=db,
+        email=login_in.email,
+        password=login_in.password,
+    )
+    access_token, refresh_secret, expires_in = auth_service.create_session_tokens(
+        db=db,
+        user=user,
+    )
+    auth_service.set_refresh_cookie(response=response, refresh_secret=refresh_secret)
+    return TokenResponse(
+        access_token=access_token,
+        token_type="bearer",
+        expires_in=expires_in,
+    )
+
+
 @router.post(
     "/refresh",
     response_model=TokenResponse,
     status_code=status.HTTP_200_OK,
     summary="Refresh Session Tokens",
     description="Rotates refresh token and issues a fresh access token with a 10s AES-GCM grace window for concurrent requests.",
-    dependencies=[Depends(validate_origin_and_csrf)],
+    dependencies=[Depends(rate_limit_refresh), Depends(validate_origin_and_csrf)],
 )
 def refresh(
     request: Request,
@@ -113,7 +164,7 @@ def refresh(
     status_code=status.HTTP_200_OK,
     summary="User Logout",
     description="Revokes the active refresh token family and clears the HttpOnly session cookie.",
-    dependencies=[Depends(validate_origin_and_csrf)],
+    dependencies=[Depends(rate_limit_refresh), Depends(validate_origin_and_csrf)],
 )
 def logout(
     request: Request,
@@ -148,6 +199,11 @@ def get_me(
     from backend.app.schemas.membership import MembershipResponse
 
     resp = UserProfileResponse.model_validate(current_user)
+
+    if not _has_table(db, "institution_memberships"):
+        resp.active_membership = None
+        resp.memberships = []
+        return resp
 
     memberships = (
         db.query(InstitutionMembership)

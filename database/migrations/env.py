@@ -2,6 +2,7 @@ import os
 import sys
 from logging.config import fileConfig
 from sqlalchemy import engine_from_config, pool
+from sqlalchemy.engine.url import make_url
 from alembic import context
 
 # Ensure project root is on sys.path
@@ -22,8 +23,47 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
-def get_url():
-    return settings.DATABASE_URL
+RESTRICTED_RUNTIME_ROLES = frozenset(
+    {
+        "sustainable_events_runtime",
+        "esc_app_runtime",
+        "sustainable_events_app",
+    }
+)
+
+
+def get_url() -> str:
+    """
+    Resolves the administrative database connection for Alembic migrations.
+    - Allows explicit programmatic overrides (e.g. pytest test harnesses setting sqlalchemy.url).
+    - Otherwise requires MIGRATION_DATABASE_URL (environment variable or .env setting).
+    - Never silently falls back to application runtime DATABASE_URL or superuser defaults,
+      and rejects restricted runtime identities.
+    """
+    configured_url = (config.get_main_option("sqlalchemy.url") or "").strip()
+    if configured_url:
+        resolved_url = configured_url
+    else:
+        mig_url = (
+            os.getenv("MIGRATION_DATABASE_URL")
+            or getattr(settings, "MIGRATION_DATABASE_URL", None)
+            or ""
+        ).strip()
+        if not mig_url:
+            raise RuntimeError(
+                "MIGRATION_DATABASE_URL is not configured. Alembic migrations require an explicit "
+                "administrative/schema-owner MIGRATION_DATABASE_URL and will not fall back to "
+                "application runtime DATABASE_URL or default superuser credentials."
+            )
+        resolved_url = mig_url
+
+    parsed = make_url(resolved_url)
+    if parsed.username and parsed.username in RESTRICTED_RUNTIME_ROLES:
+        raise RuntimeError(
+            f"Refusing to run Alembic migrations as restricted application role '{parsed.username}'. "
+            "Configure MIGRATION_DATABASE_URL with an administrative/schema-owner role."
+        )
+    return resolved_url
 
 
 def run_migrations_offline() -> None:

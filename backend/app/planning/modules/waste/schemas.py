@@ -238,6 +238,16 @@ class PackagingItemResult(BaseModel):
     is_split_resolved: bool = True
     unit_cost: Optional[Decimal] = None
     total_cost: Optional[Decimal] = None
+    single_use_unit_cost: Optional[Decimal] = None
+    single_use_cost: Optional[Decimal] = None
+    single_use_cost_source: Optional[WasteSourceType] = None
+    reusable_unit_cost: Optional[Decimal] = None
+    reusable_cost: Optional[Decimal] = None
+    reusable_cost_source: Optional[WasteSourceType] = None
+    cost_source_type: Optional[WasteSourceType] = Field(
+        default=None,
+        description="Data provenance for packaging cost calculation",
+    )
     source_type: Optional[WasteSourceType] = Field(
         default=None,
         description="Data provenance for packaging quantity",
@@ -265,6 +275,10 @@ class PlasticItemResult(BaseModel):
     planning_quantity: Optional[Decimal] = None
     unit_cost: Optional[Decimal] = None
     total_cost: Optional[Decimal] = None
+    cost_source_type: Optional[WasteSourceType] = Field(
+        default=None,
+        description="Data provenance for plastic/hydration cost calculation",
+    )
     source_type: Optional[WasteSourceType] = Field(
         default=None,
         description="Data provenance for plastic quantity",
@@ -288,6 +302,10 @@ class OtherWasteItemResult(BaseModel):
     unit: str = "items"
     unit_cost: Optional[Decimal] = None
     total_cost: Optional[Decimal] = None
+    cost_source_type: Optional[WasteSourceType] = Field(
+        default=None,
+        description="Data provenance for other waste cost calculation",
+    )
     source_type: Optional[WasteSourceType] = Field(
         default=None,
         description="Data provenance for other waste quantity",

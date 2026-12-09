@@ -71,6 +71,10 @@ class FoodPlanningService:
             params_to_resolve.add(f"meal_cost_per_serving_veg_{meal_key}")
             params_to_resolve.add(f"meal_cost_per_serving_non_veg_{meal_key}")
             params_to_resolve.add(f"food_serving_weight_kg_{meal_key}")
+            if m.meal_type.value == "SNACKS":
+                params_to_resolve.add("meal_cost_per_serving_snacks_budget")
+                params_to_resolve.add("meal_cost_per_serving_snacks_standard")
+                params_to_resolve.add("meal_cost_per_serving_snacks_premium")
 
         resolved_assumptions: Dict[str, ResolvedAssumption] = {}
         for param in params_to_resolve:

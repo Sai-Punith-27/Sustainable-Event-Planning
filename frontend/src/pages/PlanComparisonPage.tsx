@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { usePlanningWizard } from '../context/PlanningWizardContext';
 import { EventSummaryBanner } from '../components/wizard/EventSummaryBanner';
+import { DetailedCostBreakdown } from '../components/planning/DetailedCostBreakdown';
 import { PlanAlternative } from '../types/planning';
 import { formatReusablePercentage } from '../utils/metricFormatting';
 
@@ -215,25 +216,16 @@ export const PlanComparisonPage: React.FC = () => {
                     })}
                   </tr>
 
-                  {/* Row: Cost Breakdown by Category */}
+                  {/* Row: Cost Breakdown by Category (collapsed by default) */}
                   <tr className="hover:bg-slate-50/50">
-                    <td className="py-3.5 px-4 font-bold text-slate-700">Cost Breakdown</td>
+                    <td className="py-3.5 px-4 font-bold text-slate-700">Detailed Cost Breakdown</td>
                     {plans.map((p) => (
                       <td key={p.plan_id} className="py-3.5 px-4 text-slate-700">
-                        {p.cost_breakdown && p.cost_breakdown.length > 0 ? (
-                          <div className="space-y-1">
-                            {p.cost_breakdown.map((item, idx) => (
-                              <div key={idx} className="flex justify-between items-center text-[11px] gap-2">
-                                <span className="text-slate-500">{item.category}:</span>
-                                <strong className="font-semibold text-slate-900">
-                                  ₹{Number(item.amount).toLocaleString()}
-                                </strong>
-                              </div>
-                            ))}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">Total only</span>
-                        )}
+                        <DetailedCostBreakdown
+                          costBreakdown={p.cost_breakdown}
+                          currency={budget.currency || 'INR'}
+                          emptyFallback={<span className="text-slate-400">Total only</span>}
+                        />
                       </td>
                     ))}
                   </tr>
@@ -348,16 +340,6 @@ export const PlanComparisonPage: React.FC = () => {
                     ))}
                   </tr>
 
-                  {/* Row: Key Trade-offs */}
-                  <tr className="hover:bg-slate-50/50">
-                    <td className="py-3.5 px-4 font-bold text-slate-700">Key Trade-offs</td>
-                    {plans.map((p) => (
-                      <td key={p.plan_id} className="py-3.5 px-4 text-slate-700 leading-snug text-[11px]">
-                        {p.tradeoffs.length > 0 ? p.tradeoffs.join('; ') : 'Balanced allocation'}
-                      </td>
-                    ))}
-                  </tr>
-
                   {/* Row: Selection Action */}
                   <tr>
                     <td className="py-4 px-4 font-bold text-slate-700">Organiser Selection</td>
@@ -413,16 +395,34 @@ export const PlanComparisonPage: React.FC = () => {
                         <span className="text-slate-500">Estimated Cost:</span>
                         <span className="font-extrabold text-slate-900">{formatCost(p.estimated_cost)}</span>
                       </div>
-                      {p.cost_breakdown && p.cost_breakdown.length > 0 && (
-                        <div className="py-1.5 space-y-1">
-                          <span className="text-[11px] text-slate-500 font-semibold block">Cost Breakdown:</span>
-                          <div className="flex flex-wrap gap-1">
-                            {p.cost_breakdown.map((item, idx) => (
-                              <span key={idx} className="text-[10px] bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">
-                                {item.category}: ₹{Number(item.amount).toLocaleString()}
-                              </span>
-                            ))}
+                      {eventBudgetNum !== null && (
+                        <>
+                          <div className="flex justify-between py-1.5">
+                            <span className="text-slate-500">Configured Budget:</span>
+                            <span className="font-semibold text-slate-800">{formatCost(eventBudgetNum)}</span>
                           </div>
+                          {p.estimated_cost !== null && p.estimated_cost !== undefined && (
+                            <div className="flex justify-between py-1.5">
+                              <span className="text-slate-500">Remaining / Deficit:</span>
+                              {eventBudgetNum - Number(p.estimated_cost) < 0 ? (
+                                <span className="font-semibold text-rose-600">
+                                  Deficit ₹{Math.abs(eventBudgetNum - Number(p.estimated_cost)).toLocaleString()}
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-emerald-700">
+                                  Remaining ₹{(eventBudgetNum - Number(p.estimated_cost)).toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
+                      {p.cost_breakdown && p.cost_breakdown.length > 0 && (
+                        <div className="py-1.5">
+                          <DetailedCostBreakdown
+                            costBreakdown={p.cost_breakdown}
+                            currency={budget.currency || 'INR'}
+                          />
                         </div>
                       )}
                       <div className="flex justify-between py-1.5">

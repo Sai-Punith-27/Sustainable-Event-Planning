@@ -56,7 +56,17 @@ Thumbs.db
 *.sqlite3
 *.log
 logs/
+*.dump
+*.dump.age
+*.dump.gpg
+backups/
 
 # Local audit & scratch artifacts
 scratch/
+.vite/
+screenshots/
+EVALUATION_PREPARATION/
+GITHUB_PRE_PUSH_AUDIT_REPORT.md
+GITHUB_FILE_CLEANUP_REPORT.md
+GITHUB_STAGING_PLAN.md
 

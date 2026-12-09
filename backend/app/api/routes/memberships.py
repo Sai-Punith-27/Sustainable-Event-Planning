@@ -60,6 +60,8 @@ def _serialize_membership(mem: InstitutionMembership, db: Session) -> Membership
 def list_institution_memberships(
     status_filter: Optional[str] = Query(None, alias="status"),
     role_filter: Optional[str] = Query(None, alias="role"),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
     membership: InstitutionMembership = Depends(
         require_membership_role("COLLEGE_ADMIN", "FACULTY")
     ),
@@ -71,6 +73,8 @@ def list_institution_memberships(
         institution_id=membership.institution_id,
         status_filter=status_filter,
         role_filter=role_filter,
+        skip=skip,
+        limit=limit,
     )
     return [_serialize_membership(m, db) for m in memberships]
 

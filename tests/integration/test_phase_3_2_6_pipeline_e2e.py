@@ -8,6 +8,11 @@ Tested against PostgreSQL sustainable_events_test.
 
 from decimal import Decimal
 import pytest
+
+
+@pytest.fixture
+def client(auth_client):
+    return auth_client
 from backend.app.schemas.constraint import ConstraintBase, ConstraintType
 from backend.app.planning.orchestrator.schemas import (
     BudgetFeasibilityStatus,
@@ -16,19 +21,19 @@ from backend.app.planning.orchestrator.schemas import (
 )
 
 
-def _seed_standard_assumptions(client):
-    """Seeds baseline assumptions for food and waste calculations."""
+def _seed_standard_assumptions(client, event_id: int):
+    """Seeds baseline assumptions for food and waste calculations on an event."""
     assumptions = [
-        {"category": "FOOD", "parameter": "meal_participation_rate_default", "value": "1.0", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "meal_cost_per_serving_default", "value": "150.00", "unit": "INR"},
-        {"category": "FOOD", "parameter": "food_waste_percentage", "value": "0.10", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.35", "unit": "kg"},
-        {"category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
-        {"category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.40", "unit": "ratio"},
-        {"category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_participation_rate_default", "value": "1.0", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_cost_per_serving_default", "value": "150.00", "unit": "INR"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_waste_percentage", "value": "0.10", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.35", "unit": "kg"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.40", "unit": "ratio"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
     ]
     for a in assumptions:
-        client.post("/api/v1/assumptions", json=a)
+        assert client.post("/api/v1/assumptions", json=a).status_code == 201
 
 
 def test_e2e_multi_plan_generation_flow(client):
@@ -52,7 +57,7 @@ def test_e2e_multi_plan_generation_flow(client):
     )
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
-    _seed_standard_assumptions(client)
+    _seed_standard_assumptions(client, event_id)
 
     plan_req = {
         "event_id": event_id,
@@ -122,7 +127,7 @@ def test_e2e_hard_constraints_filtering(client):
     )
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
-    _seed_standard_assumptions(client)
+    _seed_standard_assumptions(client, event_id)
 
     plan_req = {
         "event_id": event_id,
@@ -187,7 +192,7 @@ def test_e2e_budget_infeasible_universal_proof(client):
     )
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
-    _seed_standard_assumptions(client)
+    _seed_standard_assumptions(client, event_id)
 
     from backend.app.planning.orchestrator.pipeline import PlanningPipeline
     from backend.app.planning.orchestrator.schemas import PlanningRequest, CostBreakdownItem
@@ -238,7 +243,7 @@ def test_e2e_budget_infeasible_exhaustive_proof(client):
     )
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
-    _seed_standard_assumptions(client)
+    _seed_standard_assumptions(client, event_id)
 
     plan_req = {
         "event_id": event_id,
@@ -317,7 +322,7 @@ def test_e2e_decimal_serialization_wire_precision_roundtrip(client):
     )
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
-    _seed_standard_assumptions(client)
+    _seed_standard_assumptions(client, event_id)
 
     plan_req = {
         "event_id": event_id,
@@ -382,7 +387,7 @@ def test_e2e_decimal_large_and_fractional_amounts(client):
     )
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
-    _seed_standard_assumptions(client)
+    _seed_standard_assumptions(client, event_id)
 
     res = client.post("/api/v1/planning/generate", json={"event_id": event_id})
     assert res.status_code == 200
@@ -412,7 +417,7 @@ def test_e2e_step6_to_step7_actual_wire_serialization_handoff(client):
     )
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
-    _seed_standard_assumptions(client)
+    _seed_standard_assumptions(client, event_id)
 
     # Step 6: Generate Plans via HTTP
     gen_res = client.post(

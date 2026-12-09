@@ -5,11 +5,16 @@ Implements:
 - POST /setup/bootstrap: Guarded one-time HTTP bootstrap endpoint
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.api.dependencies.auth import validate_bootstrap_secret
 from backend.app.core.database import get_db
+from backend.app.core.error_sanitizer import safe_error_detail
+from backend.app.core.rate_limit import rate_limit_bootstrap
 from backend.app.schemas.setup import (
     BootstrapRequest,
     BootstrapResponse,
@@ -17,6 +22,7 @@ from backend.app.schemas.setup import (
 )
 from backend.app.services.provisioning_service import provisioning_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/setup", tags=["Setup & Provisioning"])
 
 
@@ -41,7 +47,7 @@ def get_setup_status(
     status_code=status.HTTP_201_CREATED,
     summary="One-Time Bootstrap Provisioning",
     description="Guarded endpoint to provision the initial college and administrator. Requires X-Bootstrap-Secret header and permanently locks after first run.",
-    dependencies=[Depends(validate_bootstrap_secret)],
+    dependencies=[Depends(rate_limit_bootstrap), Depends(validate_bootstrap_secret)],
 )
 def bootstrap_institution(
     payload: BootstrapRequest,
@@ -70,7 +76,18 @@ def bootstrap_institution(
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
+            detail=safe_error_detail(
+                e,
+                fallback="Unable to complete initial provisioning with the supplied details.",
+                operation="bootstrap provisioning",
+            ),
+        )
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Database error during bootstrap provisioning")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to complete initial provisioning due to a temporary data access error.",
         )
 
     return BootstrapResponse(

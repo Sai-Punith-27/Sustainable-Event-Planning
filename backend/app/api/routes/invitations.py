@@ -11,7 +11,7 @@ Implements:
 
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.app.api.dependencies.auth import (
@@ -20,6 +20,10 @@ from backend.app.api.dependencies.auth import (
     validate_origin_and_csrf,
 )
 from backend.app.core.database import get_db
+from backend.app.core.rate_limit import (
+    rate_limit_invitation_accept,
+    rate_limit_invitation_verify,
+)
 from backend.app.models.institution import Institution
 from backend.app.models.invitation import Invitation
 from backend.app.models.membership import InstitutionMembership
@@ -74,6 +78,8 @@ def create_invitation(
     description="Returns all invitations issued for the administrator's institution. Token hashes are never returned.",
 )
 def list_invitations(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
     admin_membership: InstitutionMembership = Depends(require_admin_membership),
     db: Session = Depends(get_db),
 ) -> List[InvitationResponse]:
@@ -82,6 +88,8 @@ def list_invitations(
         db.query(Invitation)
         .filter(Invitation.institution_id == admin_membership.institution_id)
         .order_by(Invitation.created_at.desc())
+        .offset(skip)
+        .limit(limit)
         .all()
     )
     return [InvitationResponse.model_validate(inv) for inv in invitations]
@@ -141,6 +149,7 @@ def resend_invitation(
     status_code=status.HTTP_200_OK,
     summary="Verify Invitation Token",
     description="Public endpoint to verify invitation token validity prior to password submission. Token is passed via body (e.g. read from URL fragment).",
+    dependencies=[Depends(rate_limit_invitation_verify)],
 )
 def verify_invitation(
     payload: InvitationVerifyRequest,
@@ -172,7 +181,7 @@ def verify_invitation(
     status_code=status.HTTP_200_OK,
     summary="Accept Invitation & Activate Account",
     description="Atomically accepts an invitation, sets password, creates active membership, and issues session tokens.",
-    dependencies=[Depends(validate_origin_and_csrf)],
+    dependencies=[Depends(rate_limit_invitation_accept), Depends(validate_origin_and_csrf)],
 )
 def accept_invitation(
     payload: InvitationAcceptRequest,

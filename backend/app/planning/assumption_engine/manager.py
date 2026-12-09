@@ -119,7 +119,9 @@ class AssumptionResolver:
                     confidence=default_entry.get("confidence"),
                     reference_notes=default_entry.get("reference_notes"),
                     scope=AssumptionScope.GLOBAL,
-                    verification_status=AssumptionVerificationStatus.VERIFIED,
+                    verification_status=AssumptionVerificationStatus(
+                        default_entry.get("verification_status", AssumptionVerificationStatus.VERIFIED.value)
+                    ),
                     effective_date=None,
                     is_resolved=True,
                     explanation="Estimated using a baseline reference assumption.",

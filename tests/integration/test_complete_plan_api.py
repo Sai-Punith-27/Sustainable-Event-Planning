@@ -17,6 +17,11 @@ from decimal import Decimal
 import pytest
 
 
+@pytest.fixture
+def client(auth_client):
+    return auth_client
+
+
 def _create_test_event(client, name="Campus Tech Summit", budget_amount="50000.00", duration_days=1):
     res = client.post(
         "/api/v1/events",

@@ -237,7 +237,23 @@ class RecommendationCoordinator:
             servings_after = (Decimal(attendees) * action.proposed_rate).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
             servings_diff = servings_after - servings_before
 
-            unit_price = target_meal.user_unit_cost or Decimal("150.00")
+            default_rates_by_meal = {
+                "LUNCH": Decimal("150.00"),
+                "DINNER": Decimal("150.00"),
+                "SNACKS": Decimal("80.00"),
+                "REFRESHMENTS": Decimal("40.00"),
+            }
+            snack_tier_rates = {
+                "BUDGET": Decimal("50.00"),
+                "STANDARD": Decimal("80.00"),
+                "PREMIUM": Decimal("100.00"),
+            }
+            if target_meal.user_unit_cost is not None:
+                unit_price = target_meal.user_unit_cost
+            elif target_meal.meal_type.value == "SNACKS" and getattr(target_meal, "pricing_tier", None):
+                unit_price = snack_tier_rates.get(target_meal.pricing_tier.value, Decimal("80.00"))
+            else:
+                unit_price = default_rates_by_meal.get(target_meal.meal_type.value, Decimal("150.00"))
             cost_delta = (servings_diff * unit_price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             evidence = EvidenceQuality.ORGANIZER_INPUT if target_meal.user_unit_cost else EvidenceQuality.PROVISIONAL_REFERENCE
             badge = ImpactBadge.ORGANIZER_ESTIMATE if target_meal.user_unit_cost else ImpactBadge.PROVISIONAL_ESTIMATE

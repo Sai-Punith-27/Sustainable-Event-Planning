@@ -3,6 +3,12 @@ Integration tests for Food Planning Module API (/api/v1/planning/food).
 """
 
 from decimal import Decimal
+import pytest
+
+
+@pytest.fixture
+def client(auth_client):
+    return auth_client
 
 
 def test_api_food_planning_e2e(client):
@@ -27,18 +33,18 @@ def test_api_food_planning_e2e(client):
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
 
-    # 2. Add global assumptions for food
+    # 2. Add event-scoped assumptions for food
     assumptions_to_create = [
-        {"category": "FOOD", "parameter": "meal_participation_rate_lunch", "value": "0.85", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "meal_participation_rate_dinner", "value": "0.75", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "meal_cost_per_serving_lunch", "value": "120.00", "unit": "INR/serving"},
-        {"category": "FOOD", "parameter": "meal_cost_per_serving_dinner", "value": "150.00", "unit": "INR/serving"},
-        {"category": "FOOD", "parameter": "food_waste_percentage", "value": "0.12", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.40", "unit": "kg/serving"},
-        {"category": "FOOD", "parameter": "food_participation_attrition_buffer_rate", "value": "0.15", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_participation_rate_lunch", "value": "0.85", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_participation_rate_dinner", "value": "0.75", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_cost_per_serving_lunch", "value": "120.00", "unit": "INR/serving"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_cost_per_serving_dinner", "value": "150.00", "unit": "INR/serving"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_waste_percentage", "value": "0.12", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.40", "unit": "kg/serving"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_participation_attrition_buffer_rate", "value": "0.15", "unit": "ratio"},
     ]
     for a in assumptions_to_create:
-        client.post("/api/v1/assumptions", json=a)
+        assert client.post("/api/v1/assumptions", json=a).status_code == 201
 
     # 3. Call Food Planning API
     request_payload = {
@@ -101,11 +107,13 @@ def test_api_food_planning_e2e(client):
     assert "food_participation_attrition_buffer_rate" in used_params
 
 
-def test_api_event_specific_assumption_precedence(client):
+def test_api_event_specific_assumption_precedence(client, db_session):
     """
     Test that an event-specific food assumption takes precedence
     over a global assumption when planning food.
     """
+    from backend.app.models.assumption import Assumption
+
     # 1. Create Event
     event_res = client.post(
         "/api/v1/events",
@@ -118,26 +126,28 @@ def test_api_event_specific_assumption_precedence(client):
     )
     event_id = event_res.json()["id"]
 
-    # 2. Create Global Lunch Cost = 100
-    client.post(
-        "/api/v1/assumptions",
-        json={
-            "category": "FOOD",
-            "parameter": "meal_cost_per_serving_lunch",
-            "value": "100.00",
-            "unit": "INR",
-        },
+    # 2. Seed Global Lunch Cost = 100 and Global Participation = 1.0
+    db_session.add_all(
+        [
+            Assumption(
+                category="FOOD",
+                parameter="meal_cost_per_serving_lunch",
+                value="100.00",
+                unit="INR",
+                source_type="REFERENCE",
+                verification_status="VERIFIED",
+            ),
+            Assumption(
+                category="FOOD",
+                parameter="meal_participation_rate_lunch",
+                value="1.0",
+                unit="ratio",
+                source_type="REFERENCE",
+                verification_status="VERIFIED",
+            ),
+        ]
     )
-    # Global Participation = 1.0
-    client.post(
-        "/api/v1/assumptions",
-        json={
-            "category": "FOOD",
-            "parameter": "meal_participation_rate_lunch",
-            "value": "1.0",
-            "unit": "ratio",
-        },
-    )
+    db_session.commit()
 
     # 3. Create Event-Specific Lunch Cost Override = 250
     client.post(
@@ -596,6 +606,112 @@ def test_api_food_planning_per_meal_override_precedence(client):
     assert m2["dietary_preference"] == "NON_VEGETARIAN"
     assert m2["veg_servings"] == 0
     assert m2["non_veg_servings"] == 120
+
+
+def test_api_food_default_category_rates_snack_tiers_and_editable_refreshments(client):
+    """
+    End-to-end API regression test:
+    - Default rates: Lunch ₹150, Dinner ₹150, Snacks Standard ₹80, Refreshments ₹40.
+    - Snack pricing tiers: BUDGET ₹50, STANDARD ₹80, PREMIUM ₹100.
+    - Refreshments default ₹40 is editable via event assumption and stays independent of other categories.
+    - Total catering cost equals exact sum of all category costs.
+    """
+    ev_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Annual Sustainability Forum",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 100,
+            "duration_days": 1,
+        },
+    )
+    assert ev_res.status_code == 201
+    event_id = ev_res.json()["id"]
+
+    # 1. Default calculation across all 4 categories
+    res_def = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [
+                {"meal_type": "LUNCH", "name": "Main Lunch", "user_servings": 100},
+                {"meal_type": "DINNER", "name": "Dinner", "user_servings": 100},
+                {"meal_type": "SNACKS", "name": "Snacks", "user_servings": 100},
+                {"meal_type": "REFRESHMENTS", "name": "Refreshments", "user_servings": 100},
+            ],
+        },
+    )
+    assert res_def.status_code == 200
+    d_def = res_def.json()
+    plans_def = {m["meal_type"]: m for m in d_def["meal_plans"]}
+    assert Decimal(plans_def["LUNCH"]["unit_cost"]) == Decimal("150.00")
+    assert Decimal(plans_def["DINNER"]["unit_cost"]) == Decimal("150.00")
+    assert plans_def["SNACKS"]["pricing_tier"] == "STANDARD"
+    assert Decimal(plans_def["SNACKS"]["unit_cost"]) == Decimal("80.00")
+    assert Decimal(plans_def["REFRESHMENTS"]["unit_cost"]) == Decimal("40.00")
+    # 15000 + 15000 + 8000 + 4000 = 42000
+    assert Decimal(d_def["cost_summary"]["estimated_total_cost"]) == Decimal("42000.00")
+    assert sum(Decimal(m["total_cost"]) for m in d_def["meal_plans"]) == Decimal(
+        d_def["cost_summary"]["estimated_total_cost"]
+    )
+
+    # 2. Edit Refreshments assumption to ₹55 and select Snacks BUDGET (₹50) -> Lunch & Dinner remain ₹150
+    assump_res = client.post(
+        "/api/v1/assumptions",
+        json={
+            "event_id": event_id,
+            "category": "FOOD",
+            "parameter": "meal_cost_per_serving_refreshments",
+            "value": "55.00",
+            "unit": "INR/person",
+            "source_type": "USER_PROVIDED",
+        },
+    )
+    assert assump_res.status_code == 201
+
+    res_edited = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [
+                {"meal_type": "LUNCH", "name": "Main Lunch", "user_servings": 100},
+                {"meal_type": "DINNER", "name": "Dinner", "user_servings": 100},
+                {"meal_type": "SNACKS", "name": "Snacks", "user_servings": 100, "pricing_tier": "BUDGET"},
+                {"meal_type": "REFRESHMENTS", "name": "Refreshments", "user_servings": 100},
+            ],
+        },
+    )
+    assert res_edited.status_code == 200
+    d_ed = res_edited.json()
+    plans_ed = {m["meal_type"]: m for m in d_ed["meal_plans"]}
+    assert Decimal(plans_ed["LUNCH"]["unit_cost"]) == Decimal("150.00")
+    assert Decimal(plans_ed["DINNER"]["unit_cost"]) == Decimal("150.00")
+    assert plans_ed["SNACKS"]["pricing_tier"] == "BUDGET"
+    assert Decimal(plans_ed["SNACKS"]["unit_cost"]) == Decimal("50.00")
+    assert Decimal(plans_ed["REFRESHMENTS"]["unit_cost"]) == Decimal("55.00")
+    # 15000 + 15000 + 5000 + 5500 = 40500
+    assert Decimal(d_ed["cost_summary"]["estimated_total_cost"]) == Decimal("40500.00")
+
+    # 3. Select Snacks PREMIUM (₹100)
+    res_prem = client.post(
+        "/api/v1/planning/food",
+        json={
+            "event_id": event_id,
+            "meals": [
+                {"meal_type": "SNACKS", "name": "Snacks", "user_servings": 50, "pricing_tier": "PREMIUM"},
+                {"meal_type": "REFRESHMENTS", "name": "Refreshments", "user_servings": 100},
+            ],
+        },
+    )
+    assert res_prem.status_code == 200
+    d_pr = res_prem.json()
+    plans_pr = {m["meal_type"]: m for m in d_pr["meal_plans"]}
+    assert plans_pr["SNACKS"]["pricing_tier"] == "PREMIUM"
+    assert Decimal(plans_pr["SNACKS"]["unit_cost"]) == Decimal("100.00")
+    assert Decimal(plans_pr["SNACKS"]["total_cost"]) == Decimal("5000.00")
+    assert Decimal(plans_pr["REFRESHMENTS"]["unit_cost"]) == Decimal("55.00")
+    assert Decimal(plans_pr["REFRESHMENTS"]["total_cost"]) == Decimal("5500.00")
+    assert Decimal(d_pr["cost_summary"]["estimated_total_cost"]) == Decimal("10500.00")
 
 
 

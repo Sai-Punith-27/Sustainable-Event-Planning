@@ -1,13 +1,12 @@
 from datetime import date
-from typing import List, Optional
+from typing import List, NoReturn, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from backend.app.api.dependencies.auth import require_membership_role
 from backend.app.core.database import get_db
+from backend.app.models.membership import InstitutionMembership
 from backend.app.schemas.pricing import (
-    PriceResolutionRequest,
-    PriceSourceType,
-    PriceVerificationStatus,
     ReferencePriceCreate,
     ReferencePriceResponse,
     ReferencePriceUpdate,
@@ -16,6 +15,24 @@ from backend.app.schemas.pricing import (
 from backend.app.services.pricing_service import pricing_service
 
 router = APIRouter(prefix="/pricing", tags=["Pricing"])
+
+require_pricing_reader = require_membership_role(
+    "COLLEGE_ADMIN",
+    "STUDENT_ORGANIZER",
+    "FACULTY",
+)
+
+_GLOBAL_PRICING_READONLY_DETAIL = (
+    "Shared platform reference pricing catalog is read-only for institutional accounts "
+    "and cannot be created, modified, deleted, or seeded via this endpoint."
+)
+
+
+def _raise_readonly_global_pricing() -> NoReturn:
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=_GLOBAL_PRICING_READONLY_DETAIL,
+    )
 
 
 @router.get(
@@ -33,6 +50,7 @@ def resolve_price(
         default=False,
         description="If True, returns 200 with is_resolved=False when missing, rather than 404",
     ),
+    _membership: InstitutionMembership = Depends(require_pricing_reader),
     db: Session = Depends(get_db),
 ) -> ResolvedPrice:
     """
@@ -60,14 +78,15 @@ def resolve_price(
     "",
     response_model=ReferencePriceResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a new pricing catalog record",
+    summary="Create a new pricing catalog record (Read-only for institutional accounts)",
 )
 def create_price(
     price_in: ReferencePriceCreate,
+    _membership: InstitutionMembership = Depends(require_pricing_reader),
     db: Session = Depends(get_db),
 ) -> ReferencePriceResponse:
-    """Creates a new pricing entry in the catalog."""
-    return pricing_service.create_price(db=db, price_in=price_in)
+    """Shared global pricing catalog is read-only for institutional accounts."""
+    _raise_readonly_global_pricing()
 
 
 @router.get(
@@ -83,6 +102,7 @@ def list_prices(
     is_active: Optional[bool] = Query(default=None, description="Filter by active status"),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
+    _membership: InstitutionMembership = Depends(require_pricing_reader),
     db: Session = Depends(get_db),
 ) -> List[ReferencePriceResponse]:
     """Retrieves paginated pricing records matching optional filters."""
@@ -105,6 +125,7 @@ def list_prices(
 )
 def get_price(
     price_id: int,
+    _membership: InstitutionMembership = Depends(require_pricing_reader),
     db: Session = Depends(get_db),
 ) -> ReferencePriceResponse:
     """Retrieves a single pricing record by primary key."""
@@ -120,49 +141,40 @@ def get_price(
 @router.put(
     "/{price_id}",
     response_model=ReferencePriceResponse,
-    summary="Update pricing record",
+    summary="Update pricing record (Read-only for institutional accounts)",
 )
 def update_price(
     price_id: int,
     price_in: ReferencePriceUpdate,
+    _membership: InstitutionMembership = Depends(require_pricing_reader),
     db: Session = Depends(get_db),
 ) -> ReferencePriceResponse:
-    """Updates an existing pricing record."""
-    updated = pricing_service.update_price(db=db, price_id=price_id, price_in=price_in)
-    if not updated:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Pricing record with id {price_id} not found.",
-        )
-    return updated
+    """Shared global pricing catalog is read-only for institutional accounts."""
+    _raise_readonly_global_pricing()
 
 
 @router.delete(
     "/{price_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Delete pricing record",
+    summary="Delete pricing record (Read-only for institutional accounts)",
 )
 def delete_price(
     price_id: int,
+    _membership: InstitutionMembership = Depends(require_pricing_reader),
     db: Session = Depends(get_db),
 ) -> None:
-    """Deletes a pricing record by ID."""
-    deleted = pricing_service.delete_price(db=db, price_id=price_id)
-    if not deleted:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Pricing record with id {price_id} not found.",
-        )
+    """Shared global pricing catalog is read-only for institutional accounts."""
+    _raise_readonly_global_pricing()
 
 
 @router.post(
     "/seed-defaults",
-    summary="Seed standard baseline reference prices across all 13 categories",
+    summary="Seed standard baseline reference prices (Read-only for institutional accounts)",
 )
 def seed_defaults(
+    _membership: InstitutionMembership = Depends(require_pricing_reader),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Seeds baseline catalog benchmark rates if empty."""
-    count = pricing_service.seed_baseline_prices_if_empty(db=db)
-    return {"message": f"Seeded or verified {count} baseline reference price records."}
+    """Shared global pricing catalog is read-only for institutional accounts."""
+    _raise_readonly_global_pricing()
 

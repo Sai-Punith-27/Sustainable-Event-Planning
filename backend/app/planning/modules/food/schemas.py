@@ -30,6 +30,13 @@ class FoodPricingUnit(str, Enum):
     TOTAL = "TOTAL"
 
 
+class SnackPricingTier(str, Enum):
+    """Selectable pricing levels for Snacks category."""
+    BUDGET = "BUDGET"
+    STANDARD = "STANDARD"
+    PREMIUM = "PREMIUM"
+
+
 class CalculationStatus(str, Enum):
     """Overall calculation state."""
     COMPLETE = "COMPLETE"
@@ -91,6 +98,10 @@ class MealInput(BaseModel):
         ge=0,
         description="Explicit total cost for this specific meal",
     )
+    pricing_tier: Optional[SnackPricingTier] = Field(
+        default=None,
+        description="Selectable pricing level (e.g. BUDGET, STANDARD, PREMIUM for SNACKS)",
+    )
 
 
 class FoodPlanRequest(BaseModel):
@@ -146,6 +157,7 @@ class MealPlanResult(BaseModel):
     non_veg_servings: Optional[int] = None
     unit_cost: Optional[Decimal] = None
     total_cost: Optional[Decimal] = None
+    pricing_tier: Optional[SnackPricingTier] = None
     cost_source: str
     waste_servings: Optional[Decimal] = None
     waste_kg: Optional[Decimal] = None

@@ -1,6 +1,6 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect } from 'vitest';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { WizardProgress } from '../components/wizard/WizardProgress';
 import { EventSummaryBanner } from '../components/wizard/EventSummaryBanner';
 import { PlanningWizardProvider, usePlanningWizard } from '../context/PlanningWizardContext';
@@ -90,5 +90,38 @@ describe('Wizard Navigation & State Preservation', () => {
 
     expect(screen.getByTestId('budget-val')).toHaveTextContent('95000');
     expect(Number(screen.getByTestId('constraint-count').textContent)).toBeGreaterThan(0);
+  });
+
+  it('navigates to /events/:eventId/edit when clicking Step 1 with an existing event', () => {
+    render(
+      <MemoryRouter initialEntries={['/events/10/budget']}>
+        <PlanningWizardProvider>
+          <Routes>
+            <Route path="/events/:eventId/budget" element={<WizardProgress currentStep={2} eventId={10} />} />
+            <Route path="/events/:eventId/edit" element={<div>Edit Existing Event Route</div>} />
+            <Route path="/events/new" element={<div>New Event Route</div>} />
+          </Routes>
+        </PlanningWizardProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^Event$/i }));
+    expect(screen.getByText('Edit Existing Event Route')).toBeInTheDocument();
+    expect(screen.queryByText('New Event Route')).not.toBeInTheDocument();
+  });
+
+  it('navigates to /events/new when clicking Step 1 with no existing event', () => {
+    render(
+      <MemoryRouter initialEntries={['/events/new']}>
+        <PlanningWizardProvider>
+          <Routes>
+            <Route path="/events/new" element={<WizardProgress currentStep={1} />} />
+          </Routes>
+        </PlanningWizardProvider>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^Event$/i }));
+    expect(screen.getByText('Event')).toBeInTheDocument();
   });
 });

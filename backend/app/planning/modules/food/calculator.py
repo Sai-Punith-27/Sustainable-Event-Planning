@@ -13,9 +13,10 @@ from backend.app.planning.modules.food.schemas import (
     FoodWasteSummary,
     MealInput,
     MealPlanResult,
+    SnackPricingTier,
     WasteEstimationStatus,
 )
-from backend.app.schemas.assumption import ResolvedAssumption
+from backend.app.schemas.assumption import AssumptionScope, AssumptionSourceType, ResolvedAssumption
 
 
 class FoodCalculator:
@@ -98,6 +99,7 @@ class FoodCalculator:
                     non_veg_servings=non_veg_servings,
                     unit_cost=meal.user_unit_cost,
                     total_cost=meal.user_total_cost,
+                    pricing_tier=meal.pricing_tier,
                     cost_source="USER_PROVIDED" if (meal.user_total_cost or meal.user_unit_cost) else "PENDING",
                     waste_servings=None,
                     waste_kg=None,
@@ -364,64 +366,111 @@ class FoodCalculator:
 
             for m in meal_results:
                 if m.total_cost is not None:
+                    m.cost_source = "USER_PROVIDED"
                     breakdown[m.name] = m.total_cost
                     total_acc += m.total_cost
                 elif m.unit_cost is not None and m.estimated_servings is not None:
-                    c = (m.unit_cost * Decimal(m.estimated_servings)).quantize(Decimal("0.01"))
+                    c = (m.unit_cost * Decimal(m.estimated_servings)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                     m.total_cost = c
+                    m.cost_source = "USER_PROVIDED"
                     breakdown[m.name] = c
                     total_acc += c
                 else:
-                    # Resolve cost per serving assumption based on meal type and dietary preference
+                    # Resolve cost per serving independently per meal category:
+                    # 1. Explicit Snacks tier (Budget / Standard / Premium)
+                    # 2. Category + dietary override -> Category base rate
+                    # 3. Generic dietary/default fallback
                     meal_key = m.meal_type.value.lower()
                     meal_param = f"meal_cost_per_serving_{meal_key}"
                     default_param = "meal_cost_per_serving_default"
                     assump = None
 
-                    # Check for dietary-specific assumption if applicable
-                    if m.dietary_preference == DietaryPreference.VEGETARIAN:
-                        veg_candidates = [
-                            f"meal_cost_per_serving_veg_{meal_key}",
-                            f"meal_cost_per_serving_{meal_key}_veg",
-                            "meal_cost_per_serving_veg_default",
-                            "meal_cost_per_serving_vegetarian",
-                        ]
-                        for vc in veg_candidates:
-                            candidate_assump = resolved_assumptions.get(vc)
-                            if candidate_assump and candidate_assump.is_resolved:
-                                assump = candidate_assump
-                                break
+                    if meal_key == "snacks" and m.pricing_tier is not None:
+                        tier_param = f"meal_cost_per_serving_snacks_{m.pricing_tier.value.lower()}"
+                        candidate_tier = resolved_assumptions.get(tier_param)
+                        if candidate_tier and candidate_tier.is_resolved:
+                            assump = candidate_tier
+                        elif m.pricing_tier == SnackPricingTier.STANDARD:
+                            candidate_std = resolved_assumptions.get(meal_param)
+                            if candidate_std and candidate_std.is_resolved:
+                                assump = candidate_std
 
-                    elif m.dietary_preference == DietaryPreference.NON_VEGETARIAN:
-                        non_veg_candidates = [
-                            f"meal_cost_per_serving_non_veg_{meal_key}",
-                            f"meal_cost_per_serving_{meal_key}_non_veg",
-                            "meal_cost_per_serving_non_veg_default",
-                        ]
-                        for nvc in non_veg_candidates:
-                            candidate_assump = resolved_assumptions.get(nvc)
-                            if candidate_assump and candidate_assump.is_resolved:
-                                assump = candidate_assump
-                                break
-
-                    # Fall back to general meal or default cost assumption
+                    # Category + dietary-specific overrides take precedence over generic category base
                     if not (assump and assump.is_resolved):
-                        assump = resolved_assumptions.get(meal_param)
-                        if not (assump and assump.is_resolved):
-                            assump = resolved_assumptions.get(default_param)
+                        if m.dietary_preference == DietaryPreference.VEGETARIAN:
+                            for vc in (
+                                f"meal_cost_per_serving_veg_{meal_key}",
+                                f"meal_cost_per_serving_{meal_key}_veg",
+                            ):
+                                candidate_assump = resolved_assumptions.get(vc)
+                                if candidate_assump and candidate_assump.is_resolved:
+                                    assump = candidate_assump
+                                    break
+                        elif m.dietary_preference == DietaryPreference.NON_VEGETARIAN:
+                            for nvc in (
+                                f"meal_cost_per_serving_non_veg_{meal_key}",
+                                f"meal_cost_per_serving_{meal_key}_non_veg",
+                            ):
+                                candidate_assump = resolved_assumptions.get(nvc)
+                                if candidate_assump and candidate_assump.is_resolved:
+                                    assump = candidate_assump
+                                    break
+
+                    # Independent category rate (Event-scoped > Global/Baseline) and generic defaults
+                    candidate_cat = resolved_assumptions.get(meal_param)
+                    fallback_candidates: List[str] = []
+                    if m.dietary_preference == DietaryPreference.VEGETARIAN:
+                        fallback_candidates.extend(["meal_cost_per_serving_veg_default", "meal_cost_per_serving_vegetarian"])
+                    elif m.dietary_preference == DietaryPreference.NON_VEGETARIAN:
+                        fallback_candidates.append("meal_cost_per_serving_non_veg_default")
+                    fallback_candidates.append(default_param)
+
+                    if not (assump and assump.is_resolved):
+                        # If event explicitly set a category-specific rate, use it first
+                        if candidate_cat and candidate_cat.is_resolved and candidate_cat.scope == AssumptionScope.EVENT:
+                            assump = candidate_cat
+                        else:
+                            # Otherwise check if the event explicitly set a general meal_cost_per_serving_default
+                            for fc in fallback_candidates:
+                                candidate_fb = resolved_assumptions.get(fc)
+                                if candidate_fb and candidate_fb.is_resolved and candidate_fb.scope == AssumptionScope.EVENT:
+                                    assump = candidate_fb
+                                    break
+
+                    if not (assump and assump.is_resolved):
+                        if candidate_cat and candidate_cat.is_resolved:
+                            assump = candidate_cat
+                            if meal_key == "snacks" and m.pricing_tier is None:
+                                m.pricing_tier = SnackPricingTier.STANDARD
+
+                    if not (assump and assump.is_resolved):
+                        for fc in fallback_candidates:
+                            candidate_fb = resolved_assumptions.get(fc)
+                            if candidate_fb and candidate_fb.is_resolved:
+                                assump = candidate_fb
+                                break
 
                     if assump and assump.is_resolved and assump.value:
                         try:
                             unit_cost = Decimal(assump.value)
-                            # If vegetarian meal and only general rate was found, apply vegetarian cost factor if configured
+                            # Apply vegetarian multiplier only to generic fallback or when explicitly event-configured
                             if m.dietary_preference == DietaryPreference.VEGETARIAN and not any(
                                 tag in assump.parameter for tag in ["veg", "vegetarian"]
                             ):
                                 veg_factor_assump = resolved_assumptions.get("food_vegetarian_cost_factor")
-                                if veg_factor_assump and veg_factor_assump.is_resolved and veg_factor_assump.value:
+                                apply_veg_factor = (
+                                    veg_factor_assump is not None
+                                    and veg_factor_assump.is_resolved
+                                    and veg_factor_assump.value
+                                    and (
+                                        veg_factor_assump.scope == AssumptionScope.EVENT
+                                        or veg_factor_assump.source_type == AssumptionSourceType.USER_PROVIDED
+                                    )
+                                )
+                                if apply_veg_factor:
                                     try:
                                         vf = Decimal(veg_factor_assump.value)
-                                        unit_cost = (unit_cost * vf).quantize(Decimal("0.01"))
+                                        unit_cost = (unit_cost * vf).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                                         if veg_factor_assump not in assumptions_used:
                                             assumptions_used.append(veg_factor_assump)
                                     except Exception:
@@ -431,7 +480,7 @@ class FoodCalculator:
                                 assumptions_used.append(assump)
                             m.unit_cost = unit_cost
                             if m.estimated_servings is not None:
-                                c = (unit_cost * Decimal(m.estimated_servings)).quantize(Decimal("0.01"))
+                                c = (unit_cost * Decimal(m.estimated_servings)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                                 m.total_cost = c
                                 m.cost_source = f"ASSUMPTION ({assump.source_type.value})"
                                 breakdown[m.name] = c

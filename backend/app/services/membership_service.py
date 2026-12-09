@@ -13,6 +13,7 @@ from typing import List, Optional
 
 from fastapi import HTTPException, status
 from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.models.audit import MembershipAuditLog
@@ -34,8 +35,10 @@ class MembershipService:
         institution_id: int,
         status_filter: Optional[str] = None,
         role_filter: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 100,
     ) -> List[InstitutionMembership]:
-        """Lists all memberships within the specified institution with optional status/role filtering."""
+        """Lists memberships within the specified institution with optional filtering and pagination."""
         query = db.query(InstitutionMembership).filter(
             InstitutionMembership.institution_id == institution_id
         )
@@ -44,7 +47,12 @@ class MembershipService:
         if role_filter:
             query = query.filter(InstitutionMembership.role == role_filter.upper())
 
-        return query.order_by(InstitutionMembership.created_at.asc()).all()
+        return (
+            query.order_by(InstitutionMembership.created_at.asc())
+            .offset(skip)
+            .limit(limit)
+            .all()
+        )
 
     def update_membership_status(
         self,
@@ -102,39 +110,43 @@ class MembershipService:
                     detail="Cannot suspend or depart the sole active college administrator.",
                 )
 
-        old_status = membership.status
-        membership.status = clean_status
-        membership.membership_version += 1
+        try:
+            old_status = membership.status
+            membership.status = clean_status
+            membership.membership_version += 1
 
-        # Revoke all active refresh tokens for the target user immediately
-        auth_service.revoke_user_sessions(db, user_id=membership.user_id)
+            # Revoke all active refresh tokens within the same transaction before writing audit log
+            auth_service.revoke_user_sessions(db, user_id=membership.user_id, commit=False)
 
-        # Action mapping
-        if clean_status == "SUSPENDED":
-            action = "MEMBER_SUSPENDED"
-        elif clean_status == "ACTIVE":
-            action = "MEMBER_REACTIVATED"
-        else:
-            action = "MEMBER_DEPARTED"
+            # Action mapping
+            if clean_status == "SUSPENDED":
+                action = "MEMBER_SUSPENDED"
+            elif clean_status == "ACTIVE":
+                action = "MEMBER_REACTIVATED"
+            else:
+                action = "MEMBER_DEPARTED"
 
-        audit = MembershipAuditLog(
-            institution_id=institution_id,
-            actor_user_id=actor_user.id,
-            target_user_id=membership.user_id,
-            action=action,
-            details_json=json.dumps(
-                {
-                    "membership_id": membership.id,
-                    "old_status": old_status,
-                    "new_status": clean_status,
-                    "new_version": membership.membership_version,
-                }
-            ),
-        )
-        db.add(audit)
-        db.commit()
-        db.refresh(membership)
-        return membership
+            audit = MembershipAuditLog(
+                institution_id=institution_id,
+                actor_user_id=actor_user.id,
+                target_user_id=membership.user_id,
+                action=action,
+                details_json=json.dumps(
+                    {
+                        "membership_id": membership.id,
+                        "old_status": old_status,
+                        "new_status": clean_status,
+                        "new_version": membership.membership_version,
+                    }
+                ),
+            )
+            db.add(audit)
+            db.commit()
+            db.refresh(membership)
+            return membership
+        except SQLAlchemyError:
+            db.rollback()
+            raise
 
     def update_membership_role(
         self,
@@ -193,35 +205,39 @@ class MembershipService:
                     detail="Cannot demote the sole active college administrator.",
                 )
 
-        old_role = membership.role
-        membership.role = clean_role
-        if department is not None:
-            membership.department = department.strip() if department.strip() else None
+        try:
+            old_role = membership.role
+            membership.role = clean_role
+            if department is not None:
+                membership.department = department.strip() if department.strip() else None
 
-        membership.membership_version += 1
+            membership.membership_version += 1
 
-        # Revoke all active refresh tokens for the target user immediately
-        auth_service.revoke_user_sessions(db, user_id=membership.user_id)
+            # Revoke all active refresh tokens within the same transaction before writing audit log
+            auth_service.revoke_user_sessions(db, user_id=membership.user_id, commit=False)
 
-        audit = MembershipAuditLog(
-            institution_id=institution_id,
-            actor_user_id=actor_user.id,
-            target_user_id=membership.user_id,
-            action="ROLE_CHANGED",
-            details_json=json.dumps(
-                {
-                    "membership_id": membership.id,
-                    "old_role": old_role,
-                    "new_role": clean_role,
-                    "department": membership.department,
-                    "new_version": membership.membership_version,
-                }
-            ),
-        )
-        db.add(audit)
-        db.commit()
-        db.refresh(membership)
-        return membership
+            audit = MembershipAuditLog(
+                institution_id=institution_id,
+                actor_user_id=actor_user.id,
+                target_user_id=membership.user_id,
+                action="ROLE_CHANGED",
+                details_json=json.dumps(
+                    {
+                        "membership_id": membership.id,
+                        "old_role": old_role,
+                        "new_role": clean_role,
+                        "department": membership.department,
+                        "new_version": membership.membership_version,
+                    }
+                ),
+            )
+            db.add(audit)
+            db.commit()
+            db.refresh(membership)
+            return membership
+        except SQLAlchemyError:
+            db.rollback()
+            raise
 
     def get_audit_logs(
         self,

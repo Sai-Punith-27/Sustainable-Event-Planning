@@ -4,6 +4,26 @@ Tests /suggestions, /audit, and /preview endpoints.
 """
 
 from decimal import Decimal
+import pytest
+
+
+@pytest.fixture
+def client(auth_client):
+    return auth_client
+
+
+def _create_owned_event(client) -> int:
+    res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Recommendation Test Event",
+            "event_type": "WORKSHOP",
+            "expected_attendees": 100,
+            "duration_days": 1,
+        },
+    )
+    assert res.status_code == 201
+    return res.json()["id"]
 
 
 def test_api_recommendations_suggestions_food(client):
@@ -70,12 +90,13 @@ def test_api_recommendations_suggestions_food(client):
 
 def test_api_recommendations_suggestions_waste(client):
     """Tests lightweight suggestions endpoint for Step 5 (Waste)."""
+    event_id = _create_owned_event(client)
     payload = {
-        "event_id": 1,
+        "event_id": event_id,
         "current_step": "WASTE",
         "module_context": {
             "waste": {
-                "event_id": 1,
+                "event_id": event_id,
                 "attendee_count": 100,
                 "packaging_items": [
                     {
@@ -103,14 +124,15 @@ def test_api_recommendations_suggestions_waste(client):
 
 def test_api_recommendations_audit(client):
     """Tests comprehensive on-demand audit endpoint."""
+    event_id = _create_owned_event(client)
     payload = {
-        "event_id": 1,
+        "event_id": event_id,
         "planning_request": {
-            "event_id": 1,
+            "event_id": event_id,
             "budget": "50000.00",
             "module_context": {
                 "food": {
-                    "event_id": 1,
+                    "event_id": event_id,
                     "default_dietary_preference": "MIXED",
                     "vegetarian_ratio": 0.70,
                     "food_budget": "10000.00",
@@ -125,7 +147,7 @@ def test_api_recommendations_audit(client):
                     ],
                 },
                 "waste": {
-                    "event_id": 1,
+                    "event_id": event_id,
                     "attendee_count": 100,
                     "packaging_items": [
                         {
@@ -151,8 +173,9 @@ def test_api_recommendations_audit(client):
 
 def test_api_recommendations_preview_valid(client):
     """Tests preview endpoint with a valid action payload."""
+    event_id = _create_owned_event(client)
     payload = {
-        "event_id": 1,
+        "event_id": event_id,
         "action": {
             "action_type": "SET_MEAL_PARTICIPATION_RATE",
             "meal_index": 0,
@@ -161,10 +184,10 @@ def test_api_recommendations_preview_valid(client):
             "proposed_rate": "0.85",
         },
         "current_planning_snapshot": {
-            "event_id": 1,
+            "event_id": event_id,
             "module_context": {
                 "food": {
-                    "event_id": 1,
+                    "event_id": event_id,
                     "default_dietary_preference": "MIXED",
                     "meals": [
                         {
@@ -193,8 +216,9 @@ def test_api_recommendations_preview_valid(client):
 
 def test_api_recommendations_preview_stale(client):
     """Tests preview endpoint when action parameters conflict with current snapshot."""
+    event_id = _create_owned_event(client)
     payload = {
-        "event_id": 1,
+        "event_id": event_id,
         "action": {
             "action_type": "SET_MEAL_PARTICIPATION_RATE",
             "meal_index": 0,
@@ -202,10 +226,10 @@ def test_api_recommendations_preview_stale(client):
             "proposed_rate": "0.85",
         },
         "current_planning_snapshot": {
-            "event_id": 1,
+            "event_id": event_id,
             "module_context": {
                 "food": {
-                    "event_id": 1,
+                    "event_id": event_id,
                     "meals": [
                         {
                             "meal_type": "LUNCH",

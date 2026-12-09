@@ -47,7 +47,8 @@ export interface WasteConfigState {
 interface PlanningWizardContextType {
   event: EventResponse | null;
   setEvent: (event: EventResponse | null) => void;
-  loadEvent: (eventId: number) => Promise<EventResponse>;
+  loadEvent: (eventId: number, options?: { forceRefresh?: boolean }) => Promise<EventResponse>;
+  syncEventLockVersion: (eventId: number, lockVersion: number) => void;
 
   // Budget
   budget: { total_budget: string; currency: string };
@@ -92,6 +93,7 @@ interface PlanningWizardContextType {
 
   // Selection
   selectedPlan: PlanAlternative | null;
+  setSelectedPlan: (plan: PlanAlternative | null) => void;
   selectPlan: (plan: PlanAlternative) => Promise<PlanSelectionResult>;
 
   // Complete Plan (Step 7)
@@ -110,6 +112,7 @@ interface PlanningWizardContextType {
 
   // Reset
   resetWizard: () => void;
+  resetDraftForNewEvent: () => void;
 }
 
 const defaultFoodConfig: FoodConfigState = {
@@ -339,19 +342,24 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
     setEventState(newEvent);
   };
 
-  const loadEvent = async (eventId: number): Promise<EventResponse> => {
+  const loadEvent = async (
+    eventId: number,
+    options?: { forceRefresh?: boolean }
+  ): Promise<EventResponse> => {
     const storedEventId = sessionStorage.getItem('wizard_event_id');
     const isDifferentEvent = storedEventId !== String(eventId);
 
-    if (event && event.id === eventId && !isDifferentEvent) return event;
+    if (!options?.forceRefresh && event && event.id === eventId && !isDifferentEvent) {
+      return event;
+    }
 
     const fetched = await eventsApi.getById(eventId);
     setEventState(fetched);
+    sessionStorage.setItem('wizard_event_id', String(eventId));
+    sessionStorage.setItem('wizard_event', JSON.stringify(fetched));
 
     if (isDifferentEvent) {
       // Clear stale wizard state from previous event
-      sessionStorage.setItem('wizard_event_id', String(eventId));
-      sessionStorage.setItem('wizard_event', JSON.stringify(fetched));
       setFoodConfig(defaultFoodConfig);
       setFoodPlanResponse(null);
       setWasteConfig(defaultWasteConfig);
@@ -376,6 +384,22 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
     }
     return fetched;
   };
+
+  const syncEventLockVersion = useCallback((eventId: number, nextLockVersion: number) => {
+    if (!Number.isFinite(nextLockVersion) || nextLockVersion < 1) return;
+    setEventState((prev) => {
+      if (!prev || prev.id !== eventId || prev.lock_version === nextLockVersion) {
+        return prev;
+      }
+      const updated = { ...prev, lock_version: nextLockVersion };
+      try {
+        sessionStorage.setItem('wizard_event', JSON.stringify(updated));
+      } catch {
+        // Ignore session storage failures
+      }
+      return updated;
+    });
+  }, []);
 
   const addConstraint = (constraint: ConstraintBase) => {
     setConstraints((prev) => [...prev, constraint]);
@@ -494,20 +518,20 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
             event_id: event.id,
             food_waste: wasteConfig.include_food_waste
               ? {
-                  food_plan_request: {
-                    event_id: event.id,
-                    meals: foodConfig.meals,
-                    default_dietary_preference: foodConfig.default_dietary_preference,
-                    vegetarian_ratio:
-                      foodConfig.default_dietary_preference === 'MIXED' && foodConfig.vegetarian_ratio
-                        ? Number(foodConfig.vegetarian_ratio)
-                        : undefined,
-                  },
-                  user_override_servings:
-                    wasteConfig.food_waste_override_servings && Number(wasteConfig.food_waste_override_servings) > 0
-                      ? Number(wasteConfig.food_waste_override_servings)
+                food_plan_request: {
+                  event_id: event.id,
+                  meals: foodConfig.meals,
+                  default_dietary_preference: foodConfig.default_dietary_preference,
+                  vegetarian_ratio:
+                    foodConfig.default_dietary_preference === 'MIXED' && foodConfig.vegetarian_ratio
+                      ? Number(foodConfig.vegetarian_ratio)
                       : undefined,
-                }
+                },
+                user_override_servings:
+                  wasteConfig.food_waste_override_servings && Number(wasteConfig.food_waste_override_servings) > 0
+                    ? Number(wasteConfig.food_waste_override_servings)
+                    : undefined,
+              }
               : undefined,
             packaging_items: wasteConfig.packaging_items,
             plastic_items: wasteConfig.plastic_items,
@@ -817,12 +841,52 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
     sessionStorage.clear();
   };
 
+  const resetDraftForNewEvent = useCallback(() => {
+    setEventState(null);
+    setBudget({ total_budget: '50000', currency: 'INR' });
+    setPriority('BALANCED');
+    setConstraints([]);
+    planningStateVersionRef.current = 1;
+    setPlanningStateVersion(1);
+    isApplyingActionRef.current = false;
+    setIsApplyingRecommendation(false);
+    setFoodConfigState(defaultFoodConfig);
+    setFoodPlanResponse(null);
+    setWasteConfigState(defaultWasteConfig);
+    setWastePlanResponse(null);
+    setPlanningResponse(null);
+    setSelectedPlan(null);
+    setCompletePlan(null);
+    setTimingConfig({ eventDate: '', startTime: '09:00', endTime: '17:00' });
+    setRecommendationDecisions({});
+    const wizardKeys = [
+      'wizard_event_id',
+      'wizard_event',
+      'wizard_budget',
+      'wizard_priority',
+      'wizard_constraints',
+      'wizard_food_config',
+      'wizard_food_plan_response',
+      'wizard_waste_config',
+      'wizard_waste_plan_response',
+      'wizard_planning_response',
+      'wizard_selected_plan',
+      'wizard_complete_plan',
+      'wizard_timing_config',
+      'wizard_recommendation_decisions',
+    ];
+    for (const key of wizardKeys) {
+      sessionStorage.removeItem(key);
+    }
+  }, []);
+
   return (
     <PlanningWizardContext.Provider
       value={{
         event,
         setEvent,
         loadEvent,
+        syncEventLockVersion,
         budget,
         setBudget,
         priority,
@@ -853,6 +917,7 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
         generationError,
         generatePlans,
         selectedPlan,
+        setSelectedPlan,
         selectPlan,
         completePlan,
         setCompletePlan,
@@ -865,6 +930,7 @@ export const PlanningWizardProvider: React.FC<{ children: ReactNode }> = ({ chil
         isApplyingRecommendation,
         planningStateVersion,
         resetWizard,
+        resetDraftForNewEvent,
       }}
     >
       {children}

@@ -3,6 +3,12 @@ Integration tests for Waste Planning Module API (/api/v1/planning/waste).
 """
 
 from decimal import Decimal
+import pytest
+
+
+@pytest.fixture
+def client(auth_client):
+    return auth_client
 
 
 def test_api_waste_planning_full_flow(client):
@@ -23,14 +29,14 @@ def test_api_waste_planning_full_flow(client):
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
 
-    # 2. Add global assumptions for waste
+    # 2. Add event-scoped assumptions for waste
     assumptions = [
-        {"category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
-        {"category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.75", "unit": "ratio"},
-        {"category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.75", "unit": "ratio"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
     ]
     for a in assumptions:
-        client.post("/api/v1/assumptions", json=a)
+        assert client.post("/api/v1/assumptions", json=a).status_code == 201
 
     # 3. Call Waste Planning API
     request_payload = {
@@ -118,15 +124,15 @@ def test_api_waste_planning_with_food_module_integration(client):
     )
     event_id = event_res.json()["id"]
 
-    # 2. Add food assumptions
+    # 2. Add food assumptions for event
     food_assumptions = [
-        {"category": "FOOD", "parameter": "meal_participation_rate_lunch", "value": "1.0", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "meal_cost_per_serving_lunch", "value": "100.00", "unit": "INR"},
-        {"category": "FOOD", "parameter": "food_waste_percentage", "value": "0.15", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.40", "unit": "kg"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_participation_rate_lunch", "value": "1.0", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_cost_per_serving_lunch", "value": "100.00", "unit": "INR"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_waste_percentage", "value": "0.15", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.40", "unit": "kg"},
     ]
     for a in food_assumptions:
-        client.post("/api/v1/assumptions", json=a)
+        assert client.post("/api/v1/assumptions", json=a).status_code == 201
 
     # 3. Call Waste planning with embedded FoodPlanRequest
     waste_res = client.post(
@@ -152,11 +158,13 @@ def test_api_waste_planning_with_food_module_integration(client):
     assert fw["planning_source"] == "ESTIMATED"
 
 
-def test_api_waste_event_specific_assumption_precedence(client):
+def test_api_waste_event_specific_assumption_precedence(client, db_session):
     """
     Test that an event-specific waste assumption takes precedence
     over a global assumption.
     """
+    from backend.app.models.assumption import Assumption
+
     # 1. Create event
     event_res = client.post(
         "/api/v1/events",
@@ -169,16 +177,18 @@ def test_api_waste_event_specific_assumption_precedence(client):
     )
     event_id = event_res.json()["id"]
 
-    # 2. Create Global Assumption: 1 bottle per person
-    client.post(
-        "/api/v1/assumptions",
-        json={
-            "category": "WASTE",
-            "parameter": "plastic_water_bottle_per_person",
-            "value": "1",
-            "unit": "items/person",
-        },
+    # 2. Seed Global Assumption: 1 bottle per person
+    db_session.add(
+        Assumption(
+            category="WASTE",
+            parameter="plastic_water_bottle_per_person",
+            value="1",
+            unit="items/person",
+            source_type="REFERENCE",
+            verification_status="VERIFIED",
+        )
     )
+    db_session.commit()
 
     # 3. Create Event-Specific Assumption: 3 bottles per person
     client.post(

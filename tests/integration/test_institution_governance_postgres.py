@@ -114,9 +114,9 @@ class TestPostgreSQLMigration005:
     """Verifies Alembic migration 005 on live PostgreSQL."""
 
     def test_migration_head_is_005(self, pg_session: Session):
-        """Verifies current Alembic head in sustainable_events_test is 005_institution_governance."""
+        """Verifies current Alembic head in sustainable_events_test is at least 005_institution_governance."""
         version = pg_session.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert version == "005_institution_governance"
+        assert version in ("005_institution_governance", "006_event_persistence")
 
     def test_governance_tables_exist_in_postgres(self, pg_engine):
         """Verifies that all 4 Phase 4.1.2 tables exist in PostgreSQL with expected columns and constraints."""
@@ -661,4 +661,72 @@ class TestPostgreSQLInstitutionGovernanceLifecycle:
         assert me_fail_res.status_code == 400
         assert "Multiple active institution memberships found" in me_fail_res.json()["detail"]
         assert "Explicit institution context is required" in me_fail_res.json()["detail"]
+
+    def test_postgres_membership_update_rollback_atomicity_with_sessions(
+        self, pg_session: Session, monkeypatch
+    ):
+        """
+        Workstream B PostgreSQL atomicity verification:
+        When committing MembershipAuditLog fails inside update_membership_status,
+        PostgreSQL rolls back membership status, membership_version, AND RefreshToken
+        revocation together cleanly with zero partial commit.
+        """
+        from sqlalchemy.exc import DBAPIError
+        from backend.app.models.token import RefreshToken
+        from backend.app.services.auth_service import auth_service
+        from backend.app.services.membership_service import membership_service
+
+        slug = f"pgtest-atom-{uuid.uuid4().hex[:6]}"
+        inst = Institution(name="Atom PG Univ", slug=slug, is_active=True)
+        pg_session.add(inst)
+        pg_session.flush()
+
+        admin = User(
+            email=f"adm_{slug}@pgtest.edu",
+            full_name="Atom Admin",
+            hashed_password=hash_password("atom-admin-passphrase-2026"),
+            is_active=True,
+        )
+        member = User(
+            email=f"mem_{slug}@pgtest.edu",
+            full_name="Atom Member",
+            hashed_password=hash_password("atom-member-passphrase-2026"),
+            is_active=True,
+        )
+        pg_session.add_all([admin, member])
+        pg_session.flush()
+
+        m_admin = InstitutionMembership(
+            user_id=admin.id, institution_id=inst.id, role="COLLEGE_ADMIN", status="ACTIVE", membership_version=1
+        )
+        m_member = InstitutionMembership(
+            user_id=member.id, institution_id=inst.id, role="STUDENT_ORGANIZER", status="ACTIVE", membership_version=1
+        )
+        pg_session.add_all([m_admin, m_member])
+        pg_session.commit()
+
+        auth_service.create_session_tokens(db=pg_session, user=member)
+        orig_commit = pg_session.commit
+
+        def _boom_commit():
+            raise DBAPIError("COMMIT", {}, Exception("Simulated PG commit error"))
+
+        monkeypatch.setattr(pg_session, "commit", _boom_commit)
+        with pytest.raises(DBAPIError):
+            membership_service.update_membership_status(
+                db=pg_session,
+                institution_id=inst.id,
+                membership_id=m_member.id,
+                actor_user=admin,
+                new_status="SUSPENDED",
+            )
+
+        monkeypatch.setattr(pg_session, "commit", orig_commit)
+        pg_session.expire_all()
+
+        mem_after = pg_session.query(InstitutionMembership).filter(InstitutionMembership.id == m_member.id).one()
+        tok_after = pg_session.query(RefreshToken).filter(RefreshToken.user_id == member.id).one()
+        assert mem_after.status == "ACTIVE"
+        assert mem_after.membership_version == 1
+        assert tok_after.is_revoked is False
 

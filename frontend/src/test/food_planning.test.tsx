@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BrowserRouter } from 'react-router-dom';
 import { FoodPlanningPage } from '../pages/FoodPlanningPage';
@@ -1253,6 +1253,162 @@ describe('Food Planning Page (Step 4)', () => {
       expect(screen.getAllByText(/36 non-vegetarian portions/i).length).toBeGreaterThan(0);
       expect(screen.getAllByText(/120 total portions/i).length).toBeGreaterThan(0);
     });
+  });
+
+  it('supports independent category pricing, 3 snack pricing tiers defaulting to Standard ₹80, and editable Refreshments ₹40 assumption', async () => {
+    const fourCategoryResponse: FoodPlanResponse = {
+      ...mockCalculationSuccessResponse,
+      expected_attendees: 100,
+      total_estimated_servings: 400,
+      meal_plans: [
+        {
+          meal_type: 'LUNCH',
+          name: 'Main Lunch',
+          day: 1,
+          dietary_preference: 'MIXED',
+          attendee_count: 100,
+          participation_rate_used: '1.0',
+          participation_source: 'ASSUMPTION (REFERENCE)',
+          estimated_servings: 100,
+          veg_servings: 70,
+          non_veg_servings: 30,
+          unit_cost: '150.00',
+          total_cost: '15000.00',
+          cost_source: 'ASSUMPTION (REFERENCE)',
+        },
+        {
+          meal_type: 'DINNER',
+          name: 'Dinner',
+          day: 1,
+          dietary_preference: 'MIXED',
+          attendee_count: 100,
+          participation_rate_used: '1.0',
+          participation_source: 'ASSUMPTION (REFERENCE)',
+          estimated_servings: 100,
+          veg_servings: 70,
+          non_veg_servings: 30,
+          unit_cost: '150.00',
+          total_cost: '15000.00',
+          cost_source: 'ASSUMPTION (REFERENCE)',
+        },
+        {
+          meal_type: 'SNACKS',
+          name: 'Snacks',
+          day: 1,
+          dietary_preference: 'MIXED',
+          attendee_count: 100,
+          participation_rate_used: '1.0',
+          participation_source: 'ASSUMPTION (REFERENCE)',
+          estimated_servings: 100,
+          veg_servings: 70,
+          non_veg_servings: 30,
+          unit_cost: '100.00',
+          total_cost: '10000.00',
+          pricing_tier: 'PREMIUM',
+          cost_source: 'ASSUMPTION (REFERENCE)',
+        },
+        {
+          meal_type: 'REFRESHMENTS',
+          name: 'Refreshments',
+          day: 1,
+          dietary_preference: 'MIXED',
+          attendee_count: 100,
+          participation_rate_used: '1.0',
+          participation_source: 'USER_PROVIDED',
+          estimated_servings: 100,
+          veg_servings: 70,
+          non_veg_servings: 30,
+          unit_cost: '60.00',
+          total_cost: '6000.00',
+          cost_source: 'USER_PROVIDED',
+        },
+      ],
+      cost_summary: {
+        estimated_total_cost: '46000.00',
+        cost_status: 'ESTIMATED',
+        pricing_approach: 'ASSUMPTION_BASED',
+        cost_per_attendee: '460.00',
+        breakdown_by_meal: {
+          'Main Lunch': '15000.00',
+          Dinner: '15000.00',
+          Snacks: '10000.00',
+          Refreshments: '6000.00',
+        },
+      },
+    };
+    (foodApi.planFood as any).mockResolvedValue(fourCategoryResponse);
+
+    render(
+      <BrowserRouter>
+        <PlanningWizardProvider>
+          <FoodPlanningPage />
+        </PlanningWizardProvider>
+      </BrowserRouter>
+    );
+
+    // Select Dinner, Snacks, Refreshments (Lunch is already selected by default)
+    fireEvent.click(screen.getByRole('button', { name: /Dinner/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Snacks/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Refreshments/i }));
+
+    // Category pricing panel displays default rates and Standard ₹80 selected for Snacks
+    const pricingPanel = screen.getByTestId('category-pricing-panel');
+    expect(pricingPanel).toBeInTheDocument();
+    expect(screen.getByLabelText(/Main Lunch rate per person/i)).toHaveValue(150);
+    expect(screen.getByLabelText(/Dinner rate per person/i)).toHaveValue(150);
+    expect(screen.getByLabelText(/Refreshments rate per person/i)).toHaveValue(40);
+
+    const pricingWithin = within(pricingPanel);
+    const stdSnackBtn = pricingWithin.getByRole('button', { name: /Standard\s*₹80/i });
+    const budgetSnackBtn = pricingWithin.getByRole('button', { name: /Budget\s*₹50/i });
+    const premSnackBtn = pricingWithin.getByRole('button', { name: /Premium\s*₹100/i });
+    expect(stdSnackBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(budgetSnackBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(premSnackBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Selecting Premium snacks updates only Snacks (₹100); Lunch/Dinner/Refreshments keep their defaults
+    fireEvent.click(premSnackBtn);
+    expect(premSnackBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText(/Main Lunch rate per person/i)).toHaveValue(150);
+    expect(screen.getByLabelText(/Dinner rate per person/i)).toHaveValue(150);
+    expect(screen.getByLabelText(/Refreshments rate per person/i)).toHaveValue(40);
+
+    // Editing Refreshments updates only Refreshments (₹60); Lunch/Dinner/Snacks remain independent
+    fireEvent.change(screen.getByLabelText(/Refreshments rate per person/i), { target: { value: '60' } });
+    expect(screen.getByLabelText(/Refreshments rate per person/i)).toHaveValue(60);
+    expect(screen.getByLabelText(/Main Lunch rate per person/i)).toHaveValue(150);
+    expect(screen.getByLabelText(/Dinner rate per person/i)).toHaveValue(150);
+    expect(premSnackBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Calculate food estimates and inspect payload + displayed rates & sum total
+    fireEvent.click(screen.getByRole('button', { name: /Calculate Food Estimates/i }));
+
+    await waitFor(() => {
+      expect(foodApi.planFood).toHaveBeenCalledWith(
+        expect.objectContaining({
+          meals: expect.arrayContaining([
+            expect.objectContaining({ meal_type: 'LUNCH' }),
+            expect.objectContaining({ meal_type: 'DINNER' }),
+            expect.objectContaining({ meal_type: 'SNACKS', pricing_tier: 'PREMIUM' }),
+            expect.objectContaining({ meal_type: 'REFRESHMENTS', user_unit_cost: 60 }),
+          ]),
+        })
+      );
+      const breakdownCard = screen.getByTestId('food-cost-estimate-breakdown');
+      expect(within(breakdownCard).getByText(/Snacks \(Premium\) • ₹100\/person/i)).toBeInTheDocument();
+      expect(within(breakdownCard).getByText(/Refreshments • ₹60\/person/i)).toBeInTheDocument();
+      expect(within(breakdownCard).getByText(/100 × ₹100 = ₹10,000/i)).toBeInTheDocument();
+      expect(within(breakdownCard).getByText(/100 × ₹60 = ₹6,000/i)).toBeInTheDocument();
+      expect(screen.getByText('₹46,000')).toBeInTheDocument();
+    });
+
+    // Expand detailed formula breakdown and verify portions × selected rate = category total + total catering cost
+    fireEvent.click(screen.getByRole('button', { name: /How we calculated your food estimates/i }));
+    expect(screen.getByText(/\(Premium tier\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Rate:\s*₹100\.00\/person/i)).toBeInTheDocument();
+    expect(screen.getByText(/100 portions × ₹100\.00 = ₹10,000/i)).toBeInTheDocument();
+    expect(screen.getByText(/100 portions × ₹60\.00 = ₹6,000/i)).toBeInTheDocument();
+    expect(screen.getByText(/Total catering cost:/i)).toBeInTheDocument();
   });
 });
 

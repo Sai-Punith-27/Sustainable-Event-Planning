@@ -43,6 +43,7 @@ class PlanningPipelineContext:
         constraints: Optional[List[ConstraintBase]] = None,
         budget: Optional[Decimal] = None,
         shared_fixed_costs: Optional[List[CostBreakdownItem]] = None,
+        currency: str = "INR",
     ):
         self.db = db
         self.event_name = event_name
@@ -52,6 +53,7 @@ class PlanningPipelineContext:
         self.constraints = constraints or []
         self.budget = budget
         self.shared_fixed_costs = shared_fixed_costs or []
+        self.currency = currency
         self.food_result = None
 
 
@@ -107,6 +109,7 @@ class PlanningPipeline:
                 constraints=all_constraints,
                 budget=effective_budget,
                 shared_fixed_costs=shared_fixed_costs,
+                currency=getattr(request, "currency", "INR"),
             )
 
             # A. Evaluate Food Module
@@ -116,12 +119,19 @@ class PlanningPipeline:
             # B. Evaluate Waste Module (consuming food waste from previous step)
             waste_eval = waste_module_evaluator.evaluate(cand, ctx)
 
-            # C. Aggregate Cost
-            cost_summary = cost_calculator.aggregate_costs(
+            # C. Aggregate Cost (preserving verified vs estimated provenance from module cost items)
+            cost_summary = cost_calculator.calculate_candidate_costs(
+                candidate_id=cand.candidate_id,
                 food_cost=food_eval.estimated_cost,
                 waste_cost=waste_eval.estimated_cost,
-                additional_items=shared_fixed_costs,
+                food_items=food_eval.cost_items or None,
+                waste_items=waste_eval.cost_items or None,
+                shared_fixed_costs=shared_fixed_costs,
                 budget=effective_budget,
+                tax_config=getattr(request, "tax_config", None),
+                contingency_config=getattr(request, "contingency_config", None),
+                currency=getattr(request, "currency", "INR"),
+                expected_attendees=expected_attendees,
             )
 
             # D. Build Metrics
@@ -187,7 +197,7 @@ class PlanningPipeline:
             ]
             cost_evidence = cost_calculator.calculate_candidate_cost_evidence(
                 items=cost_summary.items,
-                shared_fixed_costs=shared_fixed_costs,
+                shared_fixed_costs=None,
                 budget=effective_budget,
                 tax_config=getattr(request, "tax_config", None),
                 contingency_config=getattr(request, "contingency_config", None),
@@ -399,16 +409,28 @@ class PlanningPipeline:
                     f"A lower-cost feasible configuration may exist in the unsearched domain."
                 )
 
-            # Assign budget feasibility of the event
-            if best_cand.cost_evidence:
-                if effective_budget is not None and best_cand.cost_evidence.total_lower_bound > effective_budget:
+            # Assign budget feasibility of the event. If any feasible candidate has a confirmed
+            # upper bound <= effective_budget, prefer the lowest-cost proven feasible candidate
+            # so an unconfirmed peer alternative cannot mask confirmed feasibility on the event.
+            proven_feasible_cands = [
+                c for c in feasible_candidates
+                if c.budget_feasibility == BudgetFeasibilityStatus.FEASIBLE
+            ]
+            feasibility_ref_cand = (
+                min(proven_feasible_cands, key=lambda c: c.total_cost if c.total_cost is not None else Decimal("Infinity"))
+                if (effective_budget is not None and proven_feasible_cands)
+                else best_cand
+            )
+            if feasibility_ref_cand.cost_evidence:
+                ref_unpriced = bool(feasibility_ref_cand.cost_evidence.unpriced_mandatory_dependencies)
+                if effective_budget is not None and feasibility_ref_cand.cost_evidence.total_lower_bound > effective_budget:
                     budget_feasibility = BudgetFeasibilityStatus.INFEASIBLE
-                elif has_unpriced:
+                elif ref_unpriced:
                     budget_feasibility = BudgetFeasibilityStatus.UNKNOWN
                 elif (
                     effective_budget is not None
-                    and best_cand.cost_evidence.total_upper_bound is not None
-                    and best_cand.cost_evidence.total_upper_bound <= effective_budget
+                    and feasibility_ref_cand.cost_evidence.total_upper_bound is not None
+                    and feasibility_ref_cand.cost_evidence.total_upper_bound <= effective_budget
                 ):
                     budget_feasibility = BudgetFeasibilityStatus.FEASIBLE
                 else:

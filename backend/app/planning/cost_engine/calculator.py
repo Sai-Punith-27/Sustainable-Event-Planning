@@ -563,7 +563,9 @@ class CostCalculator:
         # 3. Consistently attach shared fixed costs
         if shared_fixed_costs:
             for sfc in shared_fixed_costs:
-                all_items.append(sfc.model_copy(deep=True))
+                sfc_copy = sfc.model_copy(deep=True)
+                sfc_copy.is_fixed = True
+                all_items.append(sfc_copy)
 
         # 4. Attach any candidate-specific custom expenses
         if custom_items:
@@ -665,8 +667,13 @@ class CostCalculator:
                     it_tax_lower = (amt_lower * (rate / Decimal("100.00"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                     tax_point += it_tax_point
                     tax_lower += it_tax_lower
-                    if not has_unbounded and it.upper_cost is not None:
-                        it_tax_upper = (it.upper_cost * (rate / Decimal("100.00"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    amt_upper = it.upper_cost if it.upper_cost is not None else (
+                        amt_point
+                        if it.price_source in (PriceSource.CONFIRMED_QUOTATION.value, PriceSource.USER_PROVIDED.value)
+                        else None
+                    )
+                    if not has_unbounded and amt_upper is not None:
+                        it_tax_upper = (amt_upper * (rate / Decimal("100.00"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                         tax_upper_acc += it_tax_upper
 
         tax_upper = tax_upper_acc if (not has_unbounded) else None
@@ -728,6 +735,172 @@ class CostCalculator:
             has_unbounded_components=(has_unbounded or not is_fully_priced),
             price_sources_used=price_sources_used,
         )
+
+    @staticmethod
+    def _recommended_action_for_unresolved_item(category: str, item_name: str) -> str:
+        """Returns dynamic, category- and item-appropriate organizer guidance without hardcoding events."""
+        name_lower = (item_name or "").lower()
+        cat = CostCategory.normalize(category)
+        if cat == CostCategory.FOOD_CATERING.value:
+            return (
+                "Enter a confirmed catering rate or total catering cost in Food Planning "
+                "(or save a user-confirmed food rate assumption)."
+            )
+        if cat == CostCategory.PACKAGING_HYDRATION.value:
+            if any(k in name_lower for k in ("reusable", "rental", "washing")):
+                return (
+                    "Enter or confirm the actual rental and washing cost, "
+                    "or adjust tableware options in Waste Planning."
+                )
+            if any(k in name_lower for k in ("station", "dispenser", "refill")):
+                return (
+                    "Enter or confirm the actual water refill station service cost, "
+                    "or update hydration settings in Waste Planning."
+                )
+            return (
+                "Enter or confirm the actual unit cost for this packaging or plastic item, "
+                "or remove unconfirmed procurement items in Waste Planning."
+            )
+        if cat == CostCategory.TRANSPORTATION_LOGISTICS.value:
+            return "Enter or confirm the actual vendor quote for transportation and logistics."
+        if cat == CostCategory.VENUE_AUDITORIUM.value:
+            return "Enter or confirm the actual hall or venue rental fee with a verified quote."
+        if cat == CostCategory.EQUIPMENT_AV.value:
+            return "Enter or confirm the audio-visual or equipment rental quotation."
+        if cat in (CostCategory.DECORATIONS_STAGE.value, CostCategory.FURNITURE.value):
+            return "Enter or confirm the vendor quotation for stage, decor, or furniture."
+        if cat in (
+            CostCategory.ELECTRICITY_GENERATOR.value,
+            CostCategory.CLEANING_HOUSEKEEPING.value,
+            CostCategory.SECURITY_MEDICAL.value,
+            CostCategory.STAFF_VOLUNTEER.value,
+        ):
+            return "Confirm the actual vendor or staffing service rate for this item."
+        return "Enter or confirm the actual unit or total cost, or attach a confirmed vendor quotation."
+
+    @staticmethod
+    def _infer_category_from_dependency(dep_name: str) -> str:
+        text = (dep_name or "").lower()
+        if any(k in text for k in ("food", "meal", "lunch", "dinner", "snack", "refreshment", "breakfast", "tea", "catering")):
+            return CostCategory.FOOD_CATERING.value
+        if any(k in text for k in ("packaging", "plate", "cup", "spoon", "fork", "glass", "plastic", "water", "bottle", "waste")):
+            return CostCategory.PACKAGING_HYDRATION.value
+        if any(k in text for k in ("transport", "bus", "vehicle", "logistics")):
+            return CostCategory.TRANSPORTATION_LOGISTICS.value
+        if any(k in text for k in ("venue", "hall", "auditorium", "rent")):
+            return CostCategory.VENUE_AUDITORIUM.value
+        return CostCategory.OTHER.value
+
+    @classmethod
+    def explain_unresolved_items(
+        cls,
+        items: Optional[List[Any]] = None,
+        unpriced_mandatory_dependencies: Optional[List[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Inspects candidate/event EventCostItems and unpriced mandatory dependencies to
+        produce structured, organizer-friendly explanations for why budget feasibility
+        is UNKNOWN. Uses CostCalculator provenance rules rather than duplicating logic.
+        """
+        normalized_items: List[EventCostItem] = []
+        for raw in items or []:
+            if isinstance(raw, EventCostItem):
+                normalized_items.append(raw)
+            elif isinstance(raw, dict):
+                try:
+                    normalized_items.append(EventCostItem(**raw))
+                except Exception:
+                    continue
+
+        clean_items = cls.deduplicate_items(normalized_items) if normalized_items else []
+        confirmed_sources = {
+            PriceSource.CONFIRMED_QUOTATION.value,
+            PriceSource.USER_PROVIDED.value,
+        }
+
+        source_details = {
+            PriceSource.REFERENCE.value: (
+                "Unconfirmed reference price",
+                "The reference price has not been confirmed by the organizer (no confirmed upper cost limit).",
+            ),
+            PriceSource.HISTORICAL_ACTUAL.value: (
+                "Unconfirmed historical price",
+                "This price comes from a past event and has not been confirmed for this event.",
+            ),
+            PriceSource.ACTUAL.value: (
+                "Unconfirmed historical price",
+                "This price comes from a past event and has not been confirmed for this event.",
+            ),
+            PriceSource.ML_PREDICTED.value: (
+                "Unconfirmed predicted cost",
+                "This predicted cost is advisory only and has not been confirmed by the organizer.",
+            ),
+            PriceSource.ESTIMATED.value: (
+                "Unconfirmed estimate",
+                "This estimated cost has not been confirmed and does not establish an upper cost limit.",
+            ),
+        }
+
+        unresolved: List[Dict[str, Any]] = []
+        for it in clean_items:
+            if it.price_source in confirmed_sources:
+                continue
+            if it.upper_cost is not None:
+                continue
+
+            status_label, issue_msg = source_details.get(
+                it.price_source,
+                (
+                    "Unconfirmed estimate",
+                    "This price has not been confirmed and lacks a finite upper cost limit.",
+                ),
+            )
+            est_val = float(it.total_cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+            unresolved.append(
+                {
+                    "item_name": it.item_name,
+                    "category": CostCategory.normalize(it.category),
+                    "estimated_cost": est_val,
+                    "currency": it.currency or "INR",
+                    "price_source": it.price_source,
+                    "confirmation_status": status_label,
+                    "has_upper_cost": False,
+                    "issue": issue_msg,
+                    "recommended_action": cls._recommended_action_for_unresolved_item(
+                        it.category, it.item_name
+                    ),
+                }
+            )
+
+        seen_deps = set()
+        for raw_dep in unpriced_mandatory_dependencies or []:
+            dep_str = str(raw_dep).strip()
+            if not dep_str or dep_str in seen_deps:
+                continue
+            seen_deps.add(dep_str)
+            inferred_cat = cls._infer_category_from_dependency(dep_str)
+            display_name = (
+                dep_str.replace("_", " ").strip().title()
+                if "_" in dep_str and " " not in dep_str
+                else dep_str
+            )
+            unresolved.append(
+                {
+                    "item_name": display_name,
+                    "category": inferred_cat,
+                    "estimated_cost": None,
+                    "currency": "INR",
+                    "price_source": "UNPRICED",
+                    "confirmation_status": "Missing mandatory price",
+                    "has_upper_cost": False,
+                    "issue": "Required pricing information is missing, so total cost cannot be bounded.",
+                    "recommended_action": cls._recommended_action_for_unresolved_item(
+                        inferred_cat, display_name
+                    ),
+                }
+            )
+
+        return unresolved
 
 
 cost_calculator = CostCalculator()

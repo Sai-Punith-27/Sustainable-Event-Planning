@@ -27,6 +27,8 @@ export const DIETARY_PREFERENCE_OPTIONS: { value: DietaryPreference; label: stri
 
 export type FoodPricingUnit = 'PER_PERSON' | 'PER_SERVING' | 'TOTAL';
 
+export type SnackPricingTier = 'BUDGET' | 'STANDARD' | 'PREMIUM';
+
 export interface MealInput {
   meal_type: MealType;
   name?: string | null;
@@ -37,6 +39,7 @@ export interface MealInput {
   user_servings?: number | null;
   user_unit_cost?: string | number | null;
   user_total_cost?: string | number | null;
+  pricing_tier?: SnackPricingTier | null;
 }
 
 export interface FoodPlanRequest {
@@ -63,6 +66,7 @@ export interface MealPlanResult {
   non_veg_servings?: number | null;
   unit_cost?: string | number | null;
   total_cost?: string | number | null;
+  pricing_tier?: SnackPricingTier | null;
   cost_source: string;
   waste_servings?: string | number | null;
   waste_kg?: string | number | null;

@@ -303,6 +303,12 @@ class WasteCalculator:
             # Calculate packaging costs from resolved assumptions
             pkg_cost = Decimal("0.00")
             has_pkg_cost = False
+            su_unit_cost: Optional[Decimal] = None
+            su_cost: Optional[Decimal] = None
+            su_cost_src: Optional[WasteSourceType] = None
+            re_unit_cost: Optional[Decimal] = None
+            re_cost: Optional[Decimal] = None
+            re_cost_src: Optional[WasteSourceType] = None
 
             if single_use_qty is not None and single_use_qty > Decimal("0"):
                 su_param = f"packaging_single_use_cost_{item_key}"
@@ -310,7 +316,10 @@ class WasteCalculator:
                 if su_assump and su_assump.is_resolved and su_assump.value:
                     try:
                         su_rate = Decimal(su_assump.value)
-                        pkg_cost += (single_use_qty * su_rate).quantize(Decimal("0.01"))
+                        su_unit_cost = su_rate
+                        su_cost = (single_use_qty * su_rate).quantize(Decimal("0.01"))
+                        su_cost_src = cls._map_assumption_source_type(su_assump)
+                        pkg_cost += su_cost
                         has_pkg_cost = True
                         if su_assump not in assumptions_used:
                             assumptions_used.append(su_assump)
@@ -323,7 +332,10 @@ class WasteCalculator:
                 if re_assump and re_assump.is_resolved and re_assump.value:
                     try:
                         re_rate = Decimal(re_assump.value)
-                        pkg_cost += (reusable_qty * re_rate).quantize(Decimal("0.01"))
+                        re_unit_cost = re_rate
+                        re_cost = (reusable_qty * re_rate).quantize(Decimal("0.01"))
+                        re_cost_src = cls._map_assumption_source_type(re_assump)
+                        pkg_cost += re_cost
                         has_pkg_cost = True
                         if re_assump not in assumptions_used:
                             assumptions_used.append(re_assump)
@@ -337,6 +349,16 @@ class WasteCalculator:
                 else None
             )
 
+            cost_sources = [s for s in (su_cost_src, re_cost_src) if s is not None]
+            if not cost_sources:
+                pkg_cost_source = None
+            elif all(s == WasteSourceType.USER_PROVIDED for s in cost_sources):
+                pkg_cost_source = WasteSourceType.USER_PROVIDED
+            elif WasteSourceType.REFERENCE in cost_sources:
+                pkg_cost_source = WasteSourceType.REFERENCE
+            else:
+                pkg_cost_source = cost_sources[0]
+
             packaging_results.append(
                 PackagingItemResult(
                     item_name=item_display,
@@ -348,6 +370,13 @@ class WasteCalculator:
                     is_split_resolved=is_split_resolved,
                     unit_cost=pkg_unit_cost,
                     total_cost=item_pkg_cost,
+                    single_use_unit_cost=su_unit_cost,
+                    single_use_cost=su_cost,
+                    single_use_cost_source=su_cost_src,
+                    reusable_unit_cost=re_unit_cost,
+                    reusable_cost=re_cost,
+                    reusable_cost_source=re_cost_src,
+                    cost_source_type=pkg_cost_source,
                     source_type=source_type,
                     explanation=explanation,
                 )
@@ -497,6 +526,7 @@ class WasteCalculator:
             # Cost estimation for plastic and hydration
             plastic_unit_cost: Optional[Decimal] = None
             plastic_total_cost: Optional[Decimal] = None
+            plastic_cost_source: Optional[WasteSourceType] = None
 
             if planning_qty is not None and planning_qty == Decimal("0"):
                 if item.item_type == PlasticItemType.WATER_BOTTLE:
@@ -506,6 +536,7 @@ class WasteCalculator:
                             station_rate = Decimal(station_assump.value)
                             plastic_unit_cost = station_rate
                             plastic_total_cost = (Decimal(attendees) * station_rate).quantize(Decimal("0.01"))
+                            plastic_cost_source = cls._map_assumption_source_type(station_assump)
                             assumptions_used.append(station_assump)
                             explanation += f" (Water bottles eliminated. Refill station cost: {attendees} attendees × ₹{station_rate} = ₹{plastic_total_cost})"
                         except Exception:
@@ -519,6 +550,7 @@ class WasteCalculator:
                     try:
                         plastic_unit_cost = Decimal(cost_assump.value)
                         plastic_total_cost = (planning_qty * plastic_unit_cost).quantize(Decimal("0.01"))
+                        plastic_cost_source = cls._map_assumption_source_type(cost_assump)
                         assumptions_used.append(cost_assump)
                     except Exception:
                         pass
@@ -533,6 +565,7 @@ class WasteCalculator:
                     planning_quantity=planning_qty,
                     unit_cost=plastic_unit_cost,
                     total_cost=plastic_total_cost,
+                    cost_source_type=plastic_cost_source,
                     source_type=source_type,
                     explanation=explanation,
                 )

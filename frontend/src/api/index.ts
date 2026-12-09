@@ -4,3 +4,7 @@ export * from './planning';
 export * from './food';
 export * from './waste';
 export * from './assumptions';
+export * from './auth';
+export * from './governance';
+export * from './collaboration';
+export * from './planVersions';

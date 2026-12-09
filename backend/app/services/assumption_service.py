@@ -1,8 +1,13 @@
 from typing import List, Optional
+from sqlalchemy import or_, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
+
+from backend.app.core.error_sanitizer import sanitize_db_error
 
 from backend.app.models.assumption import Assumption
 from backend.app.models.event import Event
+from backend.app.models.membership import InstitutionMembership
 from backend.app.planning.assumption_engine.manager import AssumptionResolver
 from backend.app.schemas.assumption import (
     AssumptionCreate,
@@ -46,8 +51,12 @@ class AssumptionService:
             effective_date=assumption_in.effective_date,
         )
 
-        db.add(assumption)
-        db.commit()
+        try:
+            db.add(assumption)
+            db.commit()
+        except DBAPIError as e:
+            db.rollback()
+            raise sanitize_db_error(e, operation="creating assumption") from e
         db.refresh(assumption)
         return assumption
 
@@ -64,11 +73,59 @@ class AssumptionService:
         parameter: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
+        allowed_event_ids: Optional[List[int]] = None,
+        restrict_to_allowed_events: bool = False,
     ) -> List[Assumption]:
-        """Lists assumptions matching optional search filters."""
+        """
+        Lists assumptions matching optional search filters.
+        When `restrict_to_allowed_events=True` and `event_id` is None, scopes results
+        strictly to global assumptions (event_id IS NULL) and events in `allowed_event_ids`.
+        """
         query = db.query(Assumption)
         if event_id is not None:
             query = query.filter(Assumption.event_id == event_id)
+        elif restrict_to_allowed_events:
+            if allowed_event_ids:
+                query = query.filter(
+                    or_(
+                        Assumption.event_id.is_(None),
+                        Assumption.event_id.in_(allowed_event_ids),
+                    )
+                )
+            else:
+                query = query.filter(Assumption.event_id.is_(None))
+        if category:
+            query = query.filter(Assumption.category == category.strip())
+        if parameter:
+            query = query.filter(Assumption.parameter == parameter.strip())
+
+        return query.offset(skip).limit(limit).all()
+
+    @staticmethod
+    def list_assumptions_for_membership(
+        db: Session,
+        membership: InstitutionMembership,
+        category: Optional[str] = None,
+        parameter: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 100,
+    ) -> List[Assumption]:
+        """
+        Lists global assumptions (event_id IS NULL) and assumptions attached to any
+        event the caller is authorized to access, using a single bounded SQL query
+        without loading thousands of event IDs into Python memory.
+        """
+        from backend.app.services.event_service import EventService
+
+        authorized_event_ids = select(Event.id).where(
+            EventService.authorized_events_filter(membership)
+        )
+        query = db.query(Assumption).filter(
+            or_(
+                Assumption.event_id.is_(None),
+                Assumption.event_id.in_(authorized_event_ids),
+            )
+        )
         if category:
             query = query.filter(Assumption.category == category.strip())
         if parameter:
@@ -95,7 +152,11 @@ class AssumptionService:
                 else:
                     setattr(assumption, key, value.strip() if isinstance(value, str) else value)
 
-        db.commit()
+        try:
+            db.commit()
+        except DBAPIError as e:
+            db.rollback()
+            raise sanitize_db_error(e, operation="updating assumption") from e
         db.refresh(assumption)
         return assumption
 
@@ -106,8 +167,12 @@ class AssumptionService:
         if not assumption:
             return False
 
-        db.delete(assumption)
-        db.commit()
+        try:
+            db.delete(assumption)
+            db.commit()
+        except DBAPIError as e:
+            db.rollback()
+            raise sanitize_db_error(e, operation="deleting assumption") from e
         return True
 
     @staticmethod

@@ -1,17 +1,68 @@
-from typing import List, Optional
+import logging
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from backend.app.api.dependencies.auth import (
+    get_current_membership,
+    get_current_user_and_payload,
+)
+from backend.app.api.dependencies.event_auth import enforce_event_permission
 from backend.app.core.database import get_db
+from backend.app.core.error_sanitizer import safe_error_detail
+from backend.app.models.assumption import Assumption
+from backend.app.models.user import User
 from backend.app.schemas.assumption import (
     AssumptionCreate,
     AssumptionUpdate,
     AssumptionResponse,
     ResolvedAssumption,
 )
+from backend.app.schemas.collaboration import CollaboratorPermission
 from backend.app.services.assumption_service import assumption_service
+from backend.app.services.event_service import event_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/assumptions", tags=["Assumptions"])
+
+
+def _authorize_existing_assumption(
+    assumption_id: int,
+    permission: CollaboratorPermission,
+    user_and_payload: Tuple[User, Dict[str, Any]],
+    db: Session,
+) -> Assumption:
+    """
+    Validates authentication/membership, loads an existing assumption record,
+    and enforces either event-scoped permission (VIEW/EDIT) or global assumption
+    role permission.
+    """
+    membership = get_current_membership(user_and_payload=user_and_payload, db=db)
+    assumption = assumption_service.get_assumption(db=db, assumption_id=assumption_id)
+    if not assumption:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Assumption with id {assumption_id} not found",
+        )
+
+    if assumption.event_id is not None:
+        enforce_event_permission(
+            event_id=assumption.event_id,
+            permission=permission,
+            user_and_payload=user_and_payload,
+            db=db,
+        )
+    elif permission == CollaboratorPermission.EDIT:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Global default assumptions are read-only for institutional accounts and cannot be "
+                "modified or deleted. Create an event-scoped assumption instead."
+            ),
+        )
+
+    return assumption
 
 
 @router.get(
@@ -27,6 +78,7 @@ def resolve_assumption(
         default=False,
         description="If True, return 200 with is_resolved=False when missing, instead of 404",
     ),
+    user_and_payload: Tuple[User, Dict[str, Any]] = Depends(get_current_user_and_payload),
     db: Session = Depends(get_db),
 ) -> ResolvedAssumption:
     """
@@ -35,6 +87,16 @@ def resolve_assumption(
     2. Global reference assumption
     3. Missing
     """
+    if event_id is not None:
+        enforce_event_permission(
+            event_id=event_id,
+            permission=CollaboratorPermission.VIEW,
+            user_and_payload=user_and_payload,
+            db=db,
+        )
+    else:
+        get_current_membership(user_and_payload=user_and_payload, db=db)
+
     resolved = assumption_service.resolve_assumption(
         db=db,
         parameter=parameter,
@@ -57,19 +119,61 @@ def resolve_assumption(
 )
 def create_assumption(
     assumption_in: AssumptionCreate,
+    user_and_payload: Tuple[User, Dict[str, Any]] = Depends(get_current_user_and_payload),
     db: Session = Depends(get_db),
 ) -> AssumptionResponse:
     """
     Creates an assumption (global when event_id is null, or event-specific).
-    Validates that event_id exists if specified.
+    Enforces event EDIT permission when event_id is provided, or active organizer/admin
+    membership for global assumptions.
     """
+    if assumption_in.event_id is not None:
+        enforce_event_permission(
+            event_id=assumption_in.event_id,
+            permission=CollaboratorPermission.EDIT,
+            user_and_payload=user_and_payload,
+            db=db,
+        )
+    else:
+        get_current_membership(user_and_payload=user_and_payload, db=db)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Global default assumptions are read-only for institutional accounts and cannot be "
+                "created via this endpoint. Create an event-scoped assumption instead."
+            ),
+        )
+
     try:
         assumption = assumption_service.create_assumption(db=db, assumption_in=assumption_in)
         return assumption
-    except ValueError as e:
+    except KeyError as e:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(e),
+            detail=safe_error_detail(
+                e,
+                fallback="Referenced assumption resource not found.",
+                operation="creating assumption",
+            ),
+        )
+    except ValueError as e:
+        detail = safe_error_detail(
+            e,
+            fallback="Unable to create assumption with the supplied details.",
+            operation="creating assumption",
+        )
+        status_code = (
+            status.HTTP_404_NOT_FOUND
+            if "does not exist" in detail.lower() or "not found" in detail.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=detail)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Database error creating assumption")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to create assumption due to a temporary data access error.",
         )
 
 
@@ -84,12 +188,33 @@ def list_assumptions(
     parameter: Optional[str] = Query(default=None, description="Filter by parameter key"),
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=500),
+    user_and_payload: Tuple[User, Dict[str, Any]] = Depends(get_current_user_and_payload),
     db: Session = Depends(get_db),
 ) -> List[AssumptionResponse]:
-    """Retrieves paginated assumptions matching optional query filters."""
-    return assumption_service.list_assumptions(
+    """
+    Retrieves paginated assumptions matching optional query filters, strictly
+    scoped to global assumptions and events the caller is authorized to view.
+    """
+    membership = get_current_membership(user_and_payload=user_and_payload, db=db)
+    if event_id is not None:
+        enforce_event_permission(
+            event_id=event_id,
+            permission=CollaboratorPermission.VIEW,
+            user_and_payload=user_and_payload,
+            db=db,
+        )
+        return assumption_service.list_assumptions(
+            db=db,
+            event_id=event_id,
+            category=category,
+            parameter=parameter,
+            skip=skip,
+            limit=limit,
+        )
+
+    return assumption_service.list_assumptions_for_membership(
         db=db,
-        event_id=event_id,
+        membership=membership,
         category=category,
         parameter=parameter,
         skip=skip,
@@ -104,16 +229,16 @@ def list_assumptions(
 )
 def get_assumption(
     assumption_id: int,
+    user_and_payload: Tuple[User, Dict[str, Any]] = Depends(get_current_user_and_payload),
     db: Session = Depends(get_db),
 ) -> AssumptionResponse:
-    """Retrieves a single assumption by its primary key ID."""
-    assumption = assumption_service.get_assumption(db=db, assumption_id=assumption_id)
-    if not assumption:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Assumption with id {assumption_id} not found",
-        )
-    return assumption
+    """Retrieves a single assumption by its primary key ID after authorization checks."""
+    return _authorize_existing_assumption(
+        assumption_id=assumption_id,
+        permission=CollaboratorPermission.VIEW,
+        user_and_payload=user_and_payload,
+        db=db,
+    )
 
 
 @router.put(
@@ -129,14 +254,47 @@ def get_assumption(
 def update_assumption(
     assumption_id: int,
     update_data: AssumptionUpdate,
+    user_and_payload: Tuple[User, Dict[str, Any]] = Depends(get_current_user_and_payload),
     db: Session = Depends(get_db),
 ) -> AssumptionResponse:
-    """Updates fields of an existing assumption record."""
-    assumption = assumption_service.update_assumption(
-        db=db,
+    """Updates fields of an existing assumption record after authorization checks."""
+    _authorize_existing_assumption(
         assumption_id=assumption_id,
-        update_data=update_data,
+        permission=CollaboratorPermission.EDIT,
+        user_and_payload=user_and_payload,
+        db=db,
     )
+    try:
+        assumption = assumption_service.update_assumption(
+            db=db,
+            assumption_id=assumption_id,
+            update_data=update_data,
+        )
+    except KeyError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=safe_error_detail(
+                e,
+                fallback=f"Assumption with id {assumption_id} not found",
+                operation="updating assumption",
+            ),
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=safe_error_detail(
+                e,
+                fallback="Unable to update assumption with the supplied values.",
+                operation="updating assumption",
+            ),
+        )
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Database error updating assumption id=%s", assumption_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to update assumption due to a temporary data access error.",
+        )
     if not assumption:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -152,10 +310,43 @@ def update_assumption(
 )
 def delete_assumption(
     assumption_id: int,
+    user_and_payload: Tuple[User, Dict[str, Any]] = Depends(get_current_user_and_payload),
     db: Session = Depends(get_db),
 ) -> None:
-    """Deletes an assumption record."""
-    deleted = assumption_service.delete_assumption(db=db, assumption_id=assumption_id)
+    """Deletes an assumption record after authorization checks."""
+    _authorize_existing_assumption(
+        assumption_id=assumption_id,
+        permission=CollaboratorPermission.EDIT,
+        user_and_payload=user_and_payload,
+        db=db,
+    )
+    try:
+        deleted = assumption_service.delete_assumption(db=db, assumption_id=assumption_id)
+    except KeyError as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=safe_error_detail(
+                e,
+                fallback=f"Assumption with id {assumption_id} not found",
+                operation="deleting assumption",
+            ),
+        )
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=safe_error_detail(
+                e,
+                fallback="Unable to delete assumption.",
+                operation="deleting assumption",
+            ),
+        )
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("Database error deleting assumption id=%s", assumption_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to delete assumption due to a temporary data access error.",
+        )
     if not deleted:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

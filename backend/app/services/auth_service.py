@@ -10,16 +10,22 @@ Implements:
 - Cookie helpers for HttpOnly refresh tokens
 """
 
+import math
+import secrets
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, Response, status
-from sqlalchemy import func
+from sqlalchemy import func, inspect
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
+from backend.app.core.rate_limit import enforce_login_ip_rate_limit
 from backend.app.core.security import (
     create_access_token,
     decrypt_replacement_token,
@@ -40,15 +46,12 @@ DUMMY_ARGON2_HASH = (
 )
 
 # In-memory sliding window trackers for bounded rate limiting (ADR-01 compliant)
-# Key: (client_ip, email_lower) -> list of UNIX timestamps of failed attempts (15-min rolling window)
+# Protected by _auth_rate_lock for thread safety under AnyIO sync worker concurrency.
+_auth_rate_lock = threading.Lock()
+# Key: (client_ip, email_lower) -> list of UNIX timestamps of failed attempts
 _pair_failures: Dict[Tuple[str, str], List[float]] = {}
-# Key: client_ip -> list of UNIX timestamps of failed attempts across all accounts (1-min sliding window)
+# Key: client_ip -> list of UNIX timestamps of failed attempts across all accounts
 _ip_failures: Dict[str, List[float]] = {}
-
-_IP_WINDOW_SECONDS = 60.0       # 1 minute sliding window per IP
-_IP_MAX_FAILURES = 10          # Max 10 failed login attempts per minute from any single IP across all accounts
-_PAIR_WINDOW_SECONDS = 900.0   # 15 minutes rolling window for (IP, email) pairs
-_MAX_TRACKED_ENTRIES = 10000   # Bounded memory ceiling to prevent memory leak/exhaustion
 
 
 def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -60,22 +63,31 @@ def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
+def _has_table(db: Session, table_name: str) -> bool:
+    """Checks whether a physical table exists on real Engine/Connection binds."""
+    bind = db.get_bind()
+    if not isinstance(bind, (Engine, Connection)):
+        return True
+    return inspect(bind).has_table(table_name)
+
+
 def _get_pair_cooldown_seconds(failure_count: int) -> float:
     """
     Computes cooldown duration according to ADR-01 tiered throttling:
-    - 1-5 failures: No cooldown (handled by immediate responses and progressive delays)
-    - 6th failure (5 prior failures): 30 seconds cooldown
-    - 7th failure (6 prior failures): 2 minutes (120s) cooldown
-    - 8+ failures (>=7 prior failures): 15 minutes (900s) cooldown
+    - Below LOGIN_RATE_LIMIT_MAX_ATTEMPTS: No cooldown (immediate/progressive delay)
+    - At LOGIN_RATE_LIMIT_MAX_ATTEMPTS: Tier 1 cooldown
+    - +1 failure: Tier 2 cooldown
+    - +2 or more failures: Tier 3 cooldown
     """
-    if failure_count < 5:
+    threshold = int(settings.LOGIN_RATE_LIMIT_MAX_ATTEMPTS)
+    if failure_count < threshold:
         return 0.0
-    elif failure_count == 5:
-        return 30.0
-    elif failure_count == 6:
-        return 120.0
+    elif failure_count == threshold:
+        return float(settings.LOGIN_COOLDOWN_TIER1_SECONDS)
+    elif failure_count == threshold + 1:
+        return float(settings.LOGIN_COOLDOWN_TIER2_SECONDS)
     else:
-        return 900.0
+        return float(settings.LOGIN_COOLDOWN_TIER3_SECONDS)
 
 
 class AuthService:
@@ -90,96 +102,138 @@ class AuthService:
     - Zero global account lockout (legitimate users on other IPs are never blocked)
     """
 
-    def _bound_memory(self, now: float) -> None:
-        """Prunes expired entries and caps dictionary sizes to guarantee bounded memory usage."""
+    def _bound_memory_locked(self, now: float) -> None:
+        """Prunes expired entries and caps dictionary sizes under _auth_rate_lock."""
+        pair_window = float(settings.LOGIN_PAIR_FAILURE_WINDOW_SECONDS)
+        ip_window = float(settings.LOGIN_IP_FAILURE_WINDOW_SECONDS)
+        max_entries = int(settings.RATE_LIMIT_MAX_TRACKED_KEYS)
+
         # 1. Prune and bound _pair_failures
-        pair_cutoff = now - _PAIR_WINDOW_SECONDS
+        pair_cutoff = now - pair_window
         dead_pairs = [k for k, v in _pair_failures.items() if not [ts for ts in v if ts > pair_cutoff]]
         for k in dead_pairs:
             del _pair_failures[k]
 
-        while len(_pair_failures) > _MAX_TRACKED_ENTRIES:
+        while len(_pair_failures) > max_entries:
             _pair_failures.pop(next(iter(_pair_failures)))
 
         # 2. Prune and bound _ip_failures
-        ip_cutoff = now - _IP_WINDOW_SECONDS
+        ip_cutoff = now - ip_window
         dead_ips = [k for k, v in _ip_failures.items() if not [ts for ts in v if ts > ip_cutoff]]
         for k in dead_ips:
             del _ip_failures[k]
 
-        while len(_ip_failures) > _MAX_TRACKED_ENTRIES:
+        while len(_ip_failures) > max_entries:
             _ip_failures.pop(next(iter(_ip_failures)))
+
+    def _bound_memory(self, now: float) -> None:
+        """Thread-safe wrapper to prune expired entries and bound tracking maps."""
+        with _auth_rate_lock:
+            self._bound_memory_locked(now)
 
     def _check_rate_limit(self, client_ip: str, email: str) -> None:
         """
         Enforces ADR-01 bounded IP-level sliding window and (IP, email) pair cooldown.
-        Note: Suitable for single-process deployment. In distributed multi-worker
-        deployments, this should be backed by a centralized Redis instance.
+        Thread-safe for concurrent synchronous FastAPI worker threads.
         """
+        if not getattr(settings, "RATE_LIMIT_ENABLED", True):
+            return
+
         now = time.time()
-        self._bound_memory(now)
+        ip_window = float(settings.LOGIN_IP_FAILURE_WINDOW_SECONDS)
+        ip_max_failures = int(settings.LOGIN_IP_MAX_FAILURES)
+        pair_window = float(settings.LOGIN_PAIR_FAILURE_WINDOW_SECONDS)
+        pair_threshold = int(settings.LOGIN_RATE_LIMIT_MAX_ATTEMPTS)
 
-        # 1. IP-Level Sliding Window: Max 10 failed attempts per minute across all accounts
-        if client_ip in _ip_failures:
-            _ip_failures[client_ip] = [ts for ts in _ip_failures[client_ip] if ts > (now - _IP_WINDOW_SECONDS)]
-            if len(_ip_failures[client_ip]) >= _IP_MAX_FAILURES:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many failed login attempts from this IP address across accounts. Please wait 1 minute before retrying.",
-                )
+        with _auth_rate_lock:
+            self._bound_memory_locked(now)
 
-        # 2. (IP, Email) Pair Cooldown Throttling (6+ failures)
-        pair_key = (client_ip, email)
-        if pair_key in _pair_failures:
-            _pair_failures[pair_key] = [ts for ts in _pair_failures[pair_key] if ts > (now - _PAIR_WINDOW_SECONDS)]
-            failures = len(_pair_failures[pair_key])
-            if failures >= 5:
-                cooldown = _get_pair_cooldown_seconds(failures)
-                last_failure = _pair_failures[pair_key][-1]
-                elapsed = now - last_failure
-                if elapsed < cooldown:
-                    remaining_secs = int(cooldown - elapsed)
-                    if remaining_secs >= 60:
-                        mins = max(1, remaining_secs // 60)
-                        msg = f"Too many failed login attempts for this account from your IP. Cooldown active for {mins} minute(s)."
-                    else:
-                        msg = f"Too many failed login attempts for this account from your IP. Cooldown active for {remaining_secs} second(s)."
+            # 1. IP-Level Sliding Window: Max failed attempts per minute across all accounts
+            if client_ip in _ip_failures:
+                _ip_failures[client_ip] = [
+                    ts for ts in _ip_failures[client_ip] if ts > (now - ip_window)
+                ]
+                if len(_ip_failures[client_ip]) >= ip_max_failures:
+                    oldest = _ip_failures[client_ip][0]
+                    retry_after = max(1, int(math.ceil(ip_window - (now - oldest))))
                     raise HTTPException(
                         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                        detail=msg,
+                        detail=(
+                            "Too many failed login attempts from this IP address across accounts. "
+                            "Please wait 1 minute before retrying."
+                        ),
+                        headers={"Retry-After": str(retry_after)},
                     )
+
+            # 2. (IP, Email) Pair Cooldown Throttling
+            pair_key = (client_ip, email)
+            if pair_key in _pair_failures:
+                _pair_failures[pair_key] = [
+                    ts for ts in _pair_failures[pair_key] if ts > (now - pair_window)
+                ]
+                failures = len(_pair_failures[pair_key])
+                if failures >= pair_threshold:
+                    cooldown = _get_pair_cooldown_seconds(failures)
+                    last_failure = _pair_failures[pair_key][-1]
+                    elapsed = now - last_failure
+                    if elapsed < cooldown:
+                        remaining_secs = int(cooldown - elapsed)
+                        retry_after = max(1, int(math.ceil(cooldown - elapsed)))
+                        if remaining_secs >= 60:
+                            mins = max(1, remaining_secs // 60)
+                            msg = (
+                                "Too many failed login attempts for this account from your IP. "
+                                f"Cooldown active for {mins} minute(s)."
+                            )
+                        else:
+                            msg = (
+                                "Too many failed login attempts for this account from your IP. "
+                                f"Cooldown active for {remaining_secs} second(s)."
+                            )
+                        raise HTTPException(
+                            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail=msg,
+                            headers={"Retry-After": str(retry_after)},
+                        )
 
     def _apply_progressive_delay(self, client_ip: str, email: str) -> None:
         """
-        ADR-01 Progressive delay architecture:
+        ADR-01 Progressive delay architecture (sleeps strictly outside _auth_rate_lock):
         - 1-3 failures: Immediate response (0s delay)
-        - 4 failures (prior=3): 1.0s server-side sleep delay
-        - 5 failures (prior=4): 2.0s server-side sleep delay
+        - 4 failures (prior=3): step 1 delay
+        - 5 failures (prior=4): step 2 delay
         """
         pair_key = (client_ip, email)
-        prior_failures = len(_pair_failures.get(pair_key, []))
+        with _auth_rate_lock:
+            prior_failures = len(_pair_failures.get(pair_key, []))
+        delay_seconds = 0.0
         if prior_failures == 3:
-            time.sleep(1.0)
+            delay_seconds = float(settings.LOGIN_RATE_LIMIT_DELAY_SECONDS)
         elif prior_failures == 4:
-            time.sleep(2.0)
+            delay_seconds = float(settings.LOGIN_RATE_LIMIT_STEP2_DELAY_SECONDS)
+        if delay_seconds > 0:
+            time.sleep(delay_seconds)
 
     def _record_failure(self, client_ip: str, email: str) -> None:
         """Records a failed login timestamp for the (IP, email) pair and IP."""
         now = time.time()
         pair_key = (client_ip, email)
-        if pair_key not in _pair_failures:
-            _pair_failures[pair_key] = []
-        _pair_failures[pair_key].append(now)
+        with _auth_rate_lock:
+            self._bound_memory_locked(now)
+            if pair_key not in _pair_failures:
+                _pair_failures[pair_key] = []
+            _pair_failures[pair_key].append(now)
 
-        if client_ip not in _ip_failures:
-            _ip_failures[client_ip] = []
-        _ip_failures[client_ip].append(now)
+            if client_ip not in _ip_failures:
+                _ip_failures[client_ip] = []
+            _ip_failures[client_ip].append(now)
 
     def _clear_success(self, client_ip: str, email: str) -> None:
         """Clears (IP, email) failure history upon successful authentication."""
         pair_key = (client_ip, email)
-        if pair_key in _pair_failures:
-            del _pair_failures[pair_key]
+        with _auth_rate_lock:
+            if pair_key in _pair_failures:
+                del _pair_failures[pair_key]
 
     def authenticate_user(
         self,
@@ -195,11 +249,21 @@ class AuthService:
         """
         clean_email = email.lower().strip()
 
-        # 1. Pre-check bounded (IP, email)-pair cooldown and IP sliding window limits
+        # 0. Pre-check thread-safe total IP rate limit across all attempts (valid + invalid)
+        # prior to DB queries or expensive Argon2id verification, with zero blocking sleep.
+        enforce_login_ip_rate_limit(client_ip)
+
+        # 1. Pre-check bounded (IP, email)-pair cooldown and failed-attempt IP sliding window limits
         self._check_rate_limit(client_ip, clean_email)
 
         # 2. Apply progressive delay for 4th and 5th failed attempts
         self._apply_progressive_delay(client_ip, clean_email)
+
+        if not _has_table(db, "users") or not _has_table(db, "refresh_tokens"):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication schema (migration 004+) is not initialized on this database.",
+            )
 
         user = db.query(User).filter(func.lower(User.email) == clean_email).first()
 
@@ -242,6 +306,131 @@ class AuthService:
         self._clear_success(client_ip, clean_email)
         return user
 
+    def authenticate_dev_user(
+        self,
+        db: Session,
+        email: str,
+        password: str,
+    ) -> User:
+        """
+        Development-only authentication pathway active strictly when ENVIRONMENT='development'
+        and ENABLE_DEV_LOGIN is not disabled.
+
+        - Never enabled in staging, production, or test environments.
+        - Never promotes to COLLEGE_ADMIN or FACULTY; binds strictly to STUDENT_ORGANIZER
+          inside the dedicated 'ecoplan-dev-sandbox' institution.
+        - Never bypasses authentication for existing provisioned institutional accounts.
+        """
+        from backend.app.core.security_config import is_dev_login_enabled
+        from backend.app.models.institution import Institution
+        from backend.app.models.membership import InstitutionMembership
+
+        if not is_dev_login_enabled():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Development login is disabled outside development environment.",
+            )
+
+        if not password or not str(password).strip():
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Password must not be empty.",
+            )
+
+        for required_tbl in ("users", "refresh_tokens", "institutions", "institution_memberships"):
+            if not _has_table(db, required_tbl):
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Authentication and governance schema (migration 005+) is not initialized on this database.",
+                )
+
+        clean_email = email.lower().strip()
+
+        sandbox_inst = (
+            db.query(Institution)
+            .filter(Institution.slug == "ecoplan-dev-sandbox")
+            .first()
+        )
+        if not sandbox_inst:
+            sandbox_inst = Institution(
+                name="EcoPlan Development Sandbox",
+                slug="ecoplan-dev-sandbox",
+                domain="dev.ecoplan.local",
+                is_active=True,
+            )
+            db.add(sandbox_inst)
+            db.flush()
+        elif not sandbox_inst.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Development sandbox institution is inactive.",
+            )
+
+        existing_user = (
+            db.query(User).filter(func.lower(User.email) == clean_email).first()
+        )
+        if existing_user:
+            if not existing_user.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Account is deactivated. Please contact your administrator.",
+                )
+            memberships = (
+                db.query(InstitutionMembership)
+                .filter(InstitutionMembership.user_id == existing_user.id)
+                .all()
+            )
+            # Protect all provisioned accounts (real colleges, admins, faculty, or non-sandbox users)
+            is_strict_sandbox_organizer = (
+                len(memberships) == 1
+                and memberships[0].institution_id == sandbox_inst.id
+                and memberships[0].role == "STUDENT_ORGANIZER"
+            )
+            if not is_strict_sandbox_organizer:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid email or password",
+                )
+            if memberships[0].status != "ACTIVE":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Institution membership is {memberships[0].status.lower()}.",
+                )
+            db.commit()
+            return existing_user
+
+        # Provision safe temporary development organizer in sandbox institution
+        local_part = clean_email.split("@", 1)[0].replace(".", " ").replace("_", " ").strip()
+        display_name = (local_part[:80].title() if local_part else "Dev Tester") + " (Dev)"
+
+        try:
+            dev_user = User(
+                email=clean_email,
+                full_name=display_name,
+                hashed_password=hash_password(secrets.token_urlsafe(32)),
+                is_active=True,
+                is_verified=True,
+                failed_login_attempts=0,
+            )
+            db.add(dev_user)
+            db.flush()
+
+            dev_membership = InstitutionMembership(
+                user_id=dev_user.id,
+                institution_id=sandbox_inst.id,
+                role="STUDENT_ORGANIZER",
+                status="ACTIVE",
+                department="Development Sandbox",
+                membership_version=1,
+            )
+            db.add(dev_membership)
+            db.commit()
+            db.refresh(dev_user)
+            return dev_user
+        except SQLAlchemyError:
+            db.rollback()
+            raise
+
     def resolve_membership_claims(self, db: Session, user: User) -> Dict[str, Any]:
         """
         Authoritatively resolves active institution membership claims for access token generation.
@@ -252,6 +441,9 @@ class AuthService:
         - If user holds >1 active memberships: raises HTTP 400 Bad Request requiring explicit institution context.
         """
         from backend.app.models.membership import InstitutionMembership
+
+        if not _has_table(db, "institution_memberships"):
+            return {"email": user.email}
 
         active_memberships = (
             db.query(InstitutionMembership)
@@ -333,12 +525,24 @@ class AuthService:
           and returns active session safely (preventing false replay errors on concurrent requests).
         - If presented outside grace window or revoked: revokes entire token family immediately.
         """
+        if not _has_table(db, "refresh_tokens") or not _has_table(db, "users"):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication schema (migration 004+) is not initialized on this database.",
+            )
+
         incoming_hash = hash_refresh_token(refresh_token_secret)
-        token_record = (
-            db.query(RefreshToken)
-            .filter(RefreshToken.token_hash == incoming_hash)
-            .first()
-        )
+        bind = db.get_bind()
+        is_postgresql = bind is not None and bind.dialect.name.lower() == "postgresql"
+
+        query = db.query(RefreshToken).filter(RefreshToken.token_hash == incoming_hash)
+        if is_postgresql:
+            # Serialize concurrent refresh attempts on the exact token row so simultaneous
+            # requests converge deterministically into the AES-GCM replacement grace window
+            # rather than racing to mint duplicate child tokens.
+            query = query.with_for_update()
+
+        token_record = query.first()
 
         if not token_record:
             raise HTTPException(
@@ -350,7 +554,7 @@ class AuthService:
 
         # 1. Check if token family was already revoked
         if token_record.is_revoked:
-            self._revoke_family(db, token_record.family_id)
+            self._revoke_family(db, token_record.family_id, commit=True)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has been revoked. Please log in again.",
@@ -383,35 +587,53 @@ class AuthService:
                     if replacement_secret:
                         user = db.query(User).filter(User.id == token_record.user_id).first()
                         if not user or not user.is_active:
+                            db.rollback()
                             raise HTTPException(
                                 status_code=status.HTTP_401_UNAUTHORIZED,
                                 detail="User account is inactive or not found",
                             )
-                        claims = self.resolve_membership_claims(db, user)
+                        try:
+                            claims = self.resolve_membership_claims(db, user)
+                        except HTTPException:
+                            db.rollback()
+                            raise
                         access_token = create_access_token(
                             subject=user.id,
                             claims=claims,
                         )
                         expires_in = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+                        db.rollback()
                         return access_token, replacement_secret, expires_in
 
             # Outside grace window: REPLAY ATTACK! Revoke entire token family
-            self._revoke_family(db, token_record.family_id)
+            self._revoke_family(db, token_record.family_id, commit=True)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Refresh token replay detected. All active sessions in this family have been terminated.",
             )
 
-        # 4. First-time consumption: standard rotation
-        token_record.is_consumed = True
-        token_record.rotated_at = now
-        token_record.grace_expires_at = now + timedelta(seconds=10)
+        # 4. First-time consumption: verify user and claims BEFORE mutating token_record
+        user = db.query(User).filter(User.id == token_record.user_id).first()
+        if not user or not user.is_active:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User account is inactive or not found",
+            )
 
-        # Generate replacement secret
+        try:
+            claims = self.resolve_membership_claims(db, user)
+        except HTTPException:
+            db.rollback()
+            raise
+
+        # Generate replacement secret and transition consumed state atomically
         new_secret = generate_refresh_token_secret()
         new_hash = hash_refresh_token(new_secret)
 
-        # Encrypt replacement secret using AES-256-GCM for safe grace window recovery
+        token_record.is_consumed = True
+        token_record.rotated_at = now
+        token_record.grace_expires_at = now + timedelta(seconds=10)
         token_record.encrypted_replacement = encrypt_replacement_token(new_secret)
 
         # Create new token record within the same family
@@ -425,32 +647,34 @@ class AuthService:
         )
         db.add(new_token_record)
 
-        user = db.query(User).filter(User.id == token_record.user_id).first()
-        if not user or not user.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User account is inactive or not found",
-            )
-
-        claims = self.resolve_membership_claims(db, user)
         access_token = create_access_token(
             subject=user.id,
             claims=claims,
         )
-        db.commit()
+        try:
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+            raise
 
         expires_in = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
         return access_token, new_secret, expires_in
 
-    def _revoke_family(self, db: Session, family_id: str) -> None:
+    def _revoke_family(self, db: Session, family_id: str, commit: bool = True) -> None:
         """Revokes all tokens associated with a given family ID."""
         db.query(RefreshToken).filter(RefreshToken.family_id == family_id).update(
             {"is_revoked": True}
         )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
 
     def revoke_session(self, db: Session, refresh_token_secret: str) -> None:
         """Revokes the token family associated with the given refresh token secret (Logout)."""
+        if not _has_table(db, "refresh_tokens"):
+            return
+
         incoming_hash = hash_refresh_token(refresh_token_secret)
         token_record = (
             db.query(RefreshToken)
@@ -458,35 +682,53 @@ class AuthService:
             .first()
         )
         if token_record:
-            self._revoke_family(db, token_record.family_id)
+            self._revoke_family(db, token_record.family_id, commit=True)
 
-    def revoke_user_sessions(self, db: Session, user_id: int) -> None:
-        """Revokes all active refresh token families for a user (e.g. on role change or suspension)."""
+    def revoke_user_sessions(
+        self,
+        db: Session,
+        user_id: int,
+        commit: bool = False,
+    ) -> None:
+        """
+        Revokes all active refresh token families for a user (e.g. on role change or suspension).
+        Defaults to flushing within the caller's transaction so membership mutations,
+        session revocations, and MembershipAuditLog entries commit atomically together.
+        """
         db.query(RefreshToken).filter(RefreshToken.user_id == user_id).update(
             {"is_revoked": True}
         )
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+
+    @staticmethod
+    def _refresh_cookie_attributes() -> Dict[str, Any]:
+        """Shared cookie attributes ensuring consistent flags across login, refresh, and logout."""
+        return {
+            "key": settings.REFRESH_COOKIE_NAME,
+            "path": settings.REFRESH_COOKIE_PATH,
+            "httponly": True,
+            "samesite": settings.REFRESH_COOKIE_SAMESITE,
+            "secure": settings.REFRESH_COOKIE_SECURE,
+        }
 
     @staticmethod
     def set_refresh_cookie(response: Response, refresh_secret: str) -> None:
         """Configures the HttpOnly refresh token cookie on outgoing HTTP response."""
+        attrs = AuthService._refresh_cookie_attributes()
         response.set_cookie(
-            key=settings.REFRESH_COOKIE_NAME,
+            **attrs,
             value=refresh_secret,
-            httponly=True,
-            samesite=settings.REFRESH_COOKIE_SAMESITE,
-            secure=settings.REFRESH_COOKIE_SECURE,
-            path=settings.REFRESH_COOKIE_PATH,
             max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
         )
 
     @staticmethod
     def delete_refresh_cookie(response: Response) -> None:
-        """Clears the HttpOnly refresh token cookie on logout."""
-        response.delete_cookie(
-            key=settings.REFRESH_COOKIE_NAME,
-            path=settings.REFRESH_COOKIE_PATH,
-        )
+        """Clears the HttpOnly refresh token cookie on logout with matching cookie attributes."""
+        attrs = AuthService._refresh_cookie_attributes()
+        response.delete_cookie(**attrs)
 
 
 auth_service = AuthService()

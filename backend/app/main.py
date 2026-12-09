@@ -1,5 +1,17 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from backend.app.core.database import engine, get_db
+from backend.app.core.db_safety import (
+    UnsupportedDatabaseEngineError,
+    is_production_like_environment,
+    validate_runtime_database_safety,
+)
+from backend.app.core.security_config import (
+    ProductionConfigurationError,
+    validate_production_security_configuration,
+)
 
 from backend.app.core.config import settings
 from backend.app.api.routes.health import router as health_router
@@ -57,3 +69,31 @@ app.include_router(setup_router, prefix=api_v1_prefix)
 app.include_router(invitations_router, prefix=api_v1_prefix)
 app.include_router(memberships_router, prefix=api_v1_prefix)
 app.include_router(admin_router, prefix=api_v1_prefix)
+
+
+@app.on_event("startup")
+def _validate_runtime_database_safety() -> None:
+    """
+    Enforces production configuration security, PostgreSQL dialect, and non-superuser
+    runtime role safety on application startup.
+    When an automated test replaces `get_db` in non-production environments, live
+    PostgreSQL socket probing is skipped so isolated offline tests run cleanly.
+    """
+    has_db_override = get_db in app.dependency_overrides
+    skip_probe = has_db_override and not is_production_like_environment()
+    validate_production_security_configuration(settings)
+    validate_runtime_database_safety(
+        bind_engine=engine,
+        skip_live_role_probe=skip_probe,
+    )
+
+
+@app.exception_handler(UnsupportedDatabaseEngineError)
+async def _handle_unsupported_db_engine(
+    _request: Request,
+    exc: UnsupportedDatabaseEngineError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": str(exc)},
+    )

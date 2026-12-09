@@ -10,8 +10,10 @@ from typing import Optional, Tuple
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from backend.app.core.error_sanitizer import sanitize_db_error
 from backend.app.core.security import hash_password, validate_password_strength
 from backend.app.models.audit import MembershipAuditLog
 from backend.app.models.institution import Institution
@@ -24,8 +26,12 @@ class ProvisioningService:
 
     def is_provisioned(self, db: Session) -> bool:
         """Checks whether an institution has already been provisioned."""
-        count = db.query(func.count(Institution.id)).scalar() or 0
-        return count > 0
+        try:
+            count = db.query(func.count(Institution.id)).scalar() or 0
+            return count > 0
+        except Exception:
+            db.rollback()
+            return False
 
     def provision_initial_college_and_admin(
         self,
@@ -86,59 +92,63 @@ class ProvisioningService:
                 f"User with email '{clean_email}' already exists. Cannot reuse for initial administrator."
             )
 
-        # 1. Create User
-        hashed_pwd = hash_password(admin_password)
-        user = User(
-            email=clean_email,
-            full_name=clean_full_name,
-            hashed_password=hashed_pwd,
-            is_active=True,
-            is_verified=True,
-            failed_login_attempts=0,
-        )
-        db.add(user)
-        db.flush()
+        try:
+            # 1. Create User
+            hashed_pwd = hash_password(admin_password)
+            user = User(
+                email=clean_email,
+                full_name=clean_full_name,
+                hashed_password=hashed_pwd,
+                is_active=True,
+                is_verified=True,
+                failed_login_attempts=0,
+            )
+            db.add(user)
+            db.flush()
 
-        # 2. Create Institution
-        institution = Institution(
-            name=clean_name,
-            slug=slug,
-            domain=institution_domain.strip().lower() if institution_domain else None,
-            is_active=True,
-        )
-        db.add(institution)
-        db.flush()
+            # 2. Create Institution
+            institution = Institution(
+                name=clean_name,
+                slug=slug,
+                domain=institution_domain.strip().lower() if institution_domain else None,
+                is_active=True,
+            )
+            db.add(institution)
+            db.flush()
 
-        # 3. Create active Membership
-        membership = InstitutionMembership(
-            user_id=user.id,
-            institution_id=institution.id,
-            role="COLLEGE_ADMIN",
-            status="ACTIVE",
-            department=admin_department.strip() if admin_department else None,
-            membership_version=1,
-        )
-        db.add(membership)
-        db.flush()
+            # 3. Create active Membership
+            membership = InstitutionMembership(
+                user_id=user.id,
+                institution_id=institution.id,
+                role="COLLEGE_ADMIN",
+                status="ACTIVE",
+                department=admin_department.strip() if admin_department else None,
+                membership_version=1,
+            )
+            db.add(membership)
+            db.flush()
 
-        # 4. Append audit log
-        audit_log = MembershipAuditLog(
-            institution_id=institution.id,
-            actor_user_id=user.id,
-            target_user_id=user.id,
-            target_email=user.email,
-            action="INITIAL_ADMIN_PROVISIONED",
-            details_json=json.dumps(
-                {
-                    "institution_name": clean_name,
-                    "institution_slug": slug,
-                    "admin_email": clean_email,
-                    "role": "COLLEGE_ADMIN",
-                }
-            ),
-        )
-        db.add(audit_log)
-        db.commit()
+            # 4. Append audit log
+            audit_log = MembershipAuditLog(
+                institution_id=institution.id,
+                actor_user_id=user.id,
+                target_user_id=user.id,
+                target_email=user.email,
+                action="INITIAL_ADMIN_PROVISIONED",
+                details_json=json.dumps(
+                    {
+                        "institution_name": clean_name,
+                        "institution_slug": slug,
+                        "admin_email": clean_email,
+                        "role": "COLLEGE_ADMIN",
+                    }
+                ),
+            )
+            db.add(audit_log)
+            db.commit()
+        except DBAPIError as e:
+            db.rollback()
+            raise sanitize_db_error(e, operation="initial institution provisioning") from e
 
         db.refresh(institution)
         db.refresh(user)

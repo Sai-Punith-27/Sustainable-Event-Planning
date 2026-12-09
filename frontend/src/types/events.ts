@@ -35,7 +35,34 @@ export interface EventCreate extends EventBase {
   budget?: BudgetCreate | null;
 }
 
+export interface EventUpdate extends EventBase {
+  lock_version: number;
+}
+
+export interface EventClaimRequest {
+  new_owner_user_id: number;
+  target_institution_id?: number | null;
+}
+
+export interface EventReassignRequest {
+  new_owner_user_id: number;
+}
+
 export interface EventResponse extends EventBase {
   id: number;
   budget?: BudgetResponse | null;
+  lock_version?: number | null;
+  institution_id?: number | null;
+  status?: string | null;
+  is_legacy?: boolean | null;
+  original_creator_id?: number | null;
+  owner_user_id?: number | null;
+  claimed_by_id?: number | null;
+  claimed_at?: string | null;
+  reassigned_by_id?: number | null;
+  reassigned_at?: string | null;
+  original_creator_name?: string | null;
+  owner_name?: string | null;
+  claimed_by_name?: string | null;
+  reassigned_by_name?: string | null;
 }

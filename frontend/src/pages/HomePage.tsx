@@ -14,20 +14,29 @@ import {
   Layers,
 } from 'lucide-react';
 import { eventsApi } from '../api/events';
+import { useAuth } from '../context/AuthContext';
 import { EventResponse } from '../types/events';
 
 export const HomePage: React.FC = () => {
+  const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [events, setEvents] = useState<EventResponse[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthenticated) {
+      setEvents([]);
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
     eventsApi
       .list(0, 10)
       .then((data) => setEvents(data))
       .catch(() => {})
       .finally(() => setIsLoading(false));
-  }, []);
+  }, [authLoading, isAuthenticated]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
@@ -149,6 +158,16 @@ export const HomePage: React.FC = () => {
 
         {isLoading ? (
           <div className="p-8 text-center text-xs text-slate-400">Loading events from backend...</div>
+        ) : !isAuthenticated ? (
+          <div className="p-8 text-center border-2 border-dashed border-slate-200 rounded-3xl text-slate-500 text-xs space-y-3">
+            <p>Sign in with your institutional account to view authorized events and manage plans.</p>
+            <Link
+              to="/login"
+              className="inline-flex items-center px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs transition-colors"
+            >
+              Sign In
+            </Link>
+          </div>
         ) : events.length === 0 ? (
           <div className="p-8 text-center border-2 border-dashed border-slate-200 rounded-3xl text-slate-400 text-xs">
             No events found. Click "Start Guided Event Planning" above to create your first sustainable event!

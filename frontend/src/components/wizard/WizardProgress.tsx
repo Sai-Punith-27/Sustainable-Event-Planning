@@ -32,9 +32,9 @@ export const WizardProgress: React.FC<WizardProgressProps> = ({ currentStep, eve
   const effectiveEventId = eventId || event?.id;
 
   const handleStepClick = (step: WizardStep) => {
-    // Only allow navigating if event is created, or if going to step 1
+    // Allow navigating back to Step 1 (edit existing event or create new) and prior/current/next steps
     if (step.id === 1) {
-      navigate('/events/new');
+      navigate(step.path(effectiveEventId));
     } else if (effectiveEventId && step.id <= currentStep + 1) {
       navigate(step.path(effectiveEventId));
     }

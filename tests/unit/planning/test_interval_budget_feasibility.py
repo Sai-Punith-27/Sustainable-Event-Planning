@@ -689,3 +689,234 @@ def test_estimated_minimum_under_reference_assumptions():
     )
     assert "documented reference assumptions" in disclosure
     assert "Does not constitute a verified real-world procurement quote" in disclosure
+
+
+# ==============================================================================
+# MODULE COST PROVENANCE & BOUNDEDNESS TESTS (ISSUE 2)
+# ==============================================================================
+
+def _make_resolved_assumption(param: str, val: str, category: str, source: str):
+    from backend.app.schemas.assumption import (
+        AssumptionScope,
+        AssumptionSourceType,
+        AssumptionVerificationStatus,
+        ResolvedAssumption,
+    )
+
+    return ResolvedAssumption(
+        parameter=param,
+        category=category,
+        value=val,
+        unit="INR",
+        source_type=AssumptionSourceType(source),
+        verification_status=AssumptionVerificationStatus.VERIFIED,
+        scope=AssumptionScope.EVENT if source == "USER_PROVIDED" else AssumptionScope.GLOBAL,
+        is_resolved=True,
+    )
+
+
+def test_food_confirmed_unit_and_total_produce_bounded_feasible_evidence():
+    """
+    Confirmed food unit/total costs produce USER_PROVIDED cost items with finite upper bounds
+    and FEASIBLE status when within budget.
+    """
+    from backend.app.planning.orchestrator.pipeline import PlanningPipeline
+    from backend.app.planning.orchestrator.schemas import PlanningRequest, PlanningModuleContext
+    from backend.app.planning.modules.food.schemas import FoodPlanRequest, FoodPricingUnit, MealInput, MealType
+
+    base_assumptions = {
+        "meal_participation_rate_default": _make_resolved_assumption("meal_participation_rate_default", "1.0", "FOOD", "REFERENCE"),
+        "food_waste_percentage": _make_resolved_assumption("food_waste_percentage", "0.10", "FOOD", "REFERENCE"),
+        "food_serving_weight_kg_default": _make_resolved_assumption("food_serving_weight_kg_default", "0.35", "FOOD", "REFERENCE"),
+    }
+
+    # Case A: Confirmed unit cost per serving
+    req_unit = PlanningRequest(
+        event_id=101,
+        budget=Decimal("20000.00"),
+        module_context=PlanningModuleContext(
+            food=FoodPlanRequest(
+                event_id=101,
+                meals=[MealInput(meal_type=MealType.LUNCH, day=1)],
+                known_unit_cost=Decimal("150.00"),
+                cost_pricing_unit=FoodPricingUnit.PER_SERVING,
+            )
+        ),
+    )
+    resp_unit = PlanningPipeline.run(
+        request=req_unit,
+        event_name="Confirmed Unit Food Event",
+        event_type="CONFERENCE",
+        expected_attendees=100,
+        budget=Decimal("20000.00"),
+        resolved_assumptions=base_assumptions,
+    )
+    assert resp_unit.budget_feasibility == BudgetFeasibilityStatus.FEASIBLE
+    assert resp_unit.plans[0].budget_feasibility == BudgetFeasibilityStatus.FEASIBLE
+    ev_unit = resp_unit.plans[0].cost_evidence
+    assert ev_unit.total_upper_bound == Decimal("15000.00")
+    assert ev_unit.has_unbounded_components is False
+    assert PriceSource.USER_PROVIDED.value in ev_unit.price_sources_used
+
+    # Case B: Confirmed total cost
+    req_total = PlanningRequest(
+        event_id=102,
+        budget=Decimal("15000.00"),
+        module_context=PlanningModuleContext(
+            food=FoodPlanRequest(
+                event_id=102,
+                meals=[MealInput(meal_type=MealType.LUNCH, day=1), MealInput(meal_type=MealType.SNACKS, day=1)],
+                known_total_cost=Decimal("12500.00"),
+            )
+        ),
+    )
+    resp_total = PlanningPipeline.run(
+        request=req_total,
+        event_name="Confirmed Total Food Event",
+        event_type="CONFERENCE",
+        expected_attendees=100,
+        budget=Decimal("15000.00"),
+        resolved_assumptions=base_assumptions,
+    )
+    assert resp_total.budget_feasibility == BudgetFeasibilityStatus.FEASIBLE
+    assert resp_total.plans[0].cost_evidence.total_upper_bound == Decimal("12500.00")
+    assert resp_total.plans[0].cost_evidence.has_unbounded_components is False
+
+
+def test_food_mixed_confirmed_and_reference_stays_unknown():
+    """
+    If one meal has an organizer-entered rate and another relies on a REFERENCE default,
+    only the confirmed meal has a finite upper bound and overall feasibility stays UNKNOWN.
+    """
+    from backend.app.planning.orchestrator.pipeline import PlanningPipeline
+    from backend.app.planning.orchestrator.schemas import PlanningRequest, PlanningModuleContext
+    from backend.app.planning.modules.food.schemas import FoodPlanRequest, MealInput, MealType
+
+    mixed_assumptions = {
+        "meal_participation_rate_default": _make_resolved_assumption("meal_participation_rate_default", "1.0", "FOOD", "REFERENCE"),
+        "meal_cost_per_serving_snacks": _make_resolved_assumption("meal_cost_per_serving_snacks", "80.00", "FOOD", "REFERENCE"),
+        "food_waste_percentage": _make_resolved_assumption("food_waste_percentage", "0.10", "FOOD", "REFERENCE"),
+        "food_serving_weight_kg_default": _make_resolved_assumption("food_serving_weight_kg_default", "0.35", "FOOD", "REFERENCE"),
+    }
+
+    req = PlanningRequest(
+        event_id=103,
+        budget=Decimal("30000.00"),
+        module_context=PlanningModuleContext(
+            food=FoodPlanRequest(
+                event_id=103,
+                meals=[
+                    MealInput(meal_type=MealType.LUNCH, day=1, user_unit_cost=Decimal("150.00")),
+                    MealInput(meal_type=MealType.SNACKS, day=1),
+                ],
+            )
+        ),
+    )
+    resp = PlanningPipeline.run(
+        request=req,
+        event_name="Mixed Food Pricing Event",
+        event_type="CONFERENCE",
+        expected_attendees=100,
+        budget=Decimal("30000.00"),
+        resolved_assumptions=mixed_assumptions,
+    )
+    assert resp.budget_feasibility == BudgetFeasibilityStatus.UNKNOWN
+    ev = resp.plans[0].cost_evidence
+    assert ev.verified_cost_subtotal == Decimal("15000.00")
+    assert ev.estimated_point_subtotal == Decimal("8000.00")
+    assert ev.total_upper_bound is None
+    assert ev.has_unbounded_components is True
+
+
+def test_waste_confirmed_assumptions_vs_reference_assumptions_provenance():
+    """
+    Confirmed (USER_PROVIDED) waste packaging/plastic cost assumptions yield bounded FEASIBLE
+    results when paired with confirmed food costs, whereas REFERENCE waste defaults preserve UNKNOWN.
+    """
+    from backend.app.planning.orchestrator.pipeline import PlanningPipeline
+    from backend.app.planning.orchestrator.schemas import PlanningRequest, PlanningModuleContext
+    from backend.app.planning.modules.food.schemas import FoodPlanRequest, FoodPricingUnit, MealInput, MealType
+    from backend.app.planning.modules.waste.schemas import WastePlanRequest, PackagingItemInput, PackagingItemType, PlasticItemInput, PlasticItemType
+
+    def _run_with_waste_source(waste_source: str):
+        assumptions = {
+            "meal_participation_rate_default": _make_resolved_assumption("meal_participation_rate_default", "1.0", "FOOD", "REFERENCE"),
+            "food_waste_percentage": _make_resolved_assumption("food_waste_percentage", "0.10", "FOOD", "REFERENCE"),
+            "food_serving_weight_kg_default": _make_resolved_assumption("food_serving_weight_kg_default", "0.35", "FOOD", "REFERENCE"),
+            "packaging_plate_per_person": _make_resolved_assumption("packaging_plate_per_person", "1", "WASTE", "REFERENCE"),
+            "reusable_ratio_plate": _make_resolved_assumption("reusable_ratio_plate", "0.50", "WASTE", "REFERENCE"),
+            "plastic_water_bottle_per_person": _make_resolved_assumption("plastic_water_bottle_per_person", "1", "WASTE", "REFERENCE"),
+            "packaging_single_use_cost_plate": _make_resolved_assumption("packaging_single_use_cost_plate", "3.00", "WASTE", waste_source),
+            "packaging_reusable_cost_plate": _make_resolved_assumption("packaging_reusable_cost_plate", "5.00", "WASTE", waste_source),
+            "plastic_water_bottle_cost": _make_resolved_assumption("plastic_water_bottle_cost", "10.00", "WASTE", waste_source),
+            "plastic_water_station_cost_per_attendee": _make_resolved_assumption("plastic_water_station_cost_per_attendee", "3.00", "WASTE", waste_source),
+        }
+        req = PlanningRequest(
+            event_id=104,
+            budget=Decimal("25000.00"),
+            module_context=PlanningModuleContext(
+                food=FoodPlanRequest(
+                    event_id=104,
+                    meals=[MealInput(meal_type=MealType.LUNCH, day=1)],
+                    known_unit_cost=Decimal("150.00"),
+                    cost_pricing_unit=FoodPricingUnit.PER_SERVING,
+                ),
+                waste=WastePlanRequest(
+                    event_id=104,
+                    packaging_items=[PackagingItemInput(item_type=PackagingItemType.PLATE)],
+                    plastic_items=[PlasticItemInput(item_type=PlasticItemType.WATER_BOTTLE)],
+                ),
+            ),
+        )
+        return PlanningPipeline.run(
+            request=req,
+            event_name="Waste Provenance Event",
+            event_type="CONFERENCE",
+            expected_attendees=100,
+            budget=Decimal("25000.00"),
+            resolved_assumptions=assumptions,
+        )
+
+    resp_confirmed = _run_with_waste_source("USER_PROVIDED")
+    assert resp_confirmed.budget_feasibility == BudgetFeasibilityStatus.FEASIBLE
+    assert resp_confirmed.plans[0].budget_feasibility == BudgetFeasibilityStatus.FEASIBLE
+    assert resp_confirmed.plans[0].cost_evidence.total_upper_bound is not None
+    assert resp_confirmed.plans[0].cost_evidence.has_unbounded_components is False
+
+    resp_reference = _run_with_waste_source("REFERENCE")
+    assert resp_reference.budget_feasibility == BudgetFeasibilityStatus.UNKNOWN
+    assert resp_reference.plans[0].cost_evidence.total_upper_bound is None
+    assert resp_reference.plans[0].cost_evidence.has_unbounded_components is True
+
+
+def test_confirmed_over_budget_is_infeasible():
+    """Confirmed unit costs exceeding event budget produce INFEASIBLE."""
+    from backend.app.planning.orchestrator.pipeline import PlanningPipeline
+    from backend.app.planning.orchestrator.schemas import PlanningRequest, PlanningModuleContext
+    from backend.app.planning.modules.food.schemas import FoodPlanRequest, FoodPricingUnit, MealInput, MealType
+
+    req = PlanningRequest(
+        event_id=105,
+        budget=Decimal("10000.00"),
+        module_context=PlanningModuleContext(
+            food=FoodPlanRequest(
+                event_id=105,
+                meals=[MealInput(meal_type=MealType.LUNCH, day=1)],
+                known_unit_cost=Decimal("200.00"),
+                cost_pricing_unit=FoodPricingUnit.PER_SERVING,
+            )
+        ),
+    )
+    resp = PlanningPipeline.run(
+        request=req,
+        event_name="Over Budget Confirmed Event",
+        event_type="CONFERENCE",
+        expected_attendees=100,
+        budget=Decimal("10000.00"),
+        resolved_assumptions={
+            "meal_participation_rate_default": _make_resolved_assumption("meal_participation_rate_default", "1.0", "FOOD", "REFERENCE"),
+            "food_waste_percentage": _make_resolved_assumption("food_waste_percentage", "0.10", "FOOD", "REFERENCE"),
+            "food_serving_weight_kg_default": _make_resolved_assumption("food_serving_weight_kg_default", "0.35", "FOOD", "REFERENCE"),
+        },
+    )
+    assert resp.budget_feasibility == BudgetFeasibilityStatus.INFEASIBLE

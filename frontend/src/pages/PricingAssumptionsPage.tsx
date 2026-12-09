@@ -2,18 +2,15 @@ import React, { useState, useEffect } from 'react';
 import {
   Tag,
   Sliders,
-  Plus,
   Search,
   CheckCircle2,
   AlertCircle,
   Building2,
   MapPin,
-  RefreshCw,
-  Trash2,
-  Edit3,
   X,
   DollarSign,
   Clock,
+  ShieldCheck,
 } from 'lucide-react';
 import { pricingApi } from '../api/pricing';
 import { assumptionsApi, AssumptionItem } from '../api/assumptions';
@@ -37,17 +34,6 @@ const COST_CATEGORIES = [
   { value: 'OTHER', label: 'Other' },
 ];
 
-const PRICING_UNITS = [
-  'PER_EVENT',
-  'PER_DAY',
-  'PER_HOUR',
-  'PER_ATTENDEE',
-  'PER_SERVING',
-  'PER_ITEM',
-  'PER_METER',
-  'CUSTOM',
-];
-
 export const PricingAssumptionsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'PRICING' | 'ASSUMPTIONS'>('PRICING');
 
@@ -57,35 +43,11 @@ export const PricingAssumptionsPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [priceModalOpen, setPriceModalOpen] = useState(false);
-  const [editingPrice, setEditingPrice] = useState<ReferencePrice | null>(null);
-
-  // Price Form State
-  const [formName, setFormName] = useState('');
-  const [formCategory, setFormCategory] = useState('FOOD_CATERING');
-  const [formUnitPrice, setFormUnitPrice] = useState('100.00');
-  const [formPricingUnit, setFormPricingUnit] = useState('PER_SERVING');
-  const [formCurrency, setFormCurrency] = useState('INR');
-  const [formLocation, setFormLocation] = useState('');
-  const [formVendor, setFormVendor] = useState('');
-  const [formSourceType, setFormSourceType] = useState<PriceSourceType>('REFERENCE');
-  const [formVerificationStatus, setFormVerificationStatus] = useState<PriceVerificationStatus>('VERIFIED');
-  const [formNotes, setFormNotes] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
 
   // Assumptions State
   const [assumptions, setAssumptions] = useState<AssumptionItem[]>([]);
   const [loadingAssumptions, setLoadingAssumptions] = useState(false);
   const [assumptionCategory, setAssumptionCategory] = useState('');
-  const [assumptionModalOpen, setAssumptionModalOpen] = useState(false);
-  const [asParam, setAsParam] = useState('');
-  const [asCategory, setAsCategory] = useState('FOOD');
-  const [asValue, setAsValue] = useState('');
-  const [asUnit, setAsUnit] = useState('ratio');
-  const [asSource, setAsSource] = useState('REFERENCE');
-  const [asDesc, setAsDesc] = useState('');
-  const [asNotes, setAsNotes] = useState('');
-  const [asError, setAsError] = useState<string | null>(null);
 
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -128,128 +90,6 @@ export const PricingAssumptionsPage: React.FC = () => {
       loadAssumptions();
     }
   }, [activeTab, selectedCategory, statusFilter, assumptionCategory]);
-
-  const handleSeedDefaults = async () => {
-    try {
-      const res = await pricingApi.seedDefaults();
-      showNotification(res.message);
-      loadPrices();
-    } catch (err: any) {
-      showNotification(`Failed to seed defaults: ${err.message}`, 'error');
-    }
-  };
-
-  const handleOpenPriceModal = (price?: ReferencePrice) => {
-    if (price) {
-      setEditingPrice(price);
-      setFormName(price.name);
-      setFormCategory(price.category);
-      setFormUnitPrice(String(price.unit_price));
-      setFormPricingUnit(price.pricing_unit);
-      setFormCurrency(price.currency);
-      setFormLocation(price.location || '');
-      setFormVendor(price.vendor || '');
-      setFormSourceType(price.source_type);
-      setFormVerificationStatus(price.verification_status);
-      setFormNotes(price.notes || '');
-    } else {
-      setEditingPrice(null);
-      setFormName('');
-      setFormCategory('FOOD_CATERING');
-      setFormUnitPrice('100.00');
-      setFormPricingUnit('PER_SERVING');
-      setFormCurrency('INR');
-      setFormLocation('');
-      setFormVendor('');
-      setFormSourceType('REFERENCE');
-      setFormVerificationStatus('VERIFIED');
-      setFormNotes('');
-    }
-    setFormError(null);
-    setPriceModalOpen(true);
-  };
-
-  const handleSavePrice = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formName.trim()) {
-      setFormError('Item or service name is required.');
-      return;
-    }
-    const priceNum = parseFloat(formUnitPrice);
-    if (isNaN(priceNum) || priceNum < 0) {
-      setFormError('Valid non-negative unit price is required.');
-      return;
-    }
-
-    try {
-      const payload = {
-        name: formName.trim(),
-        category: formCategory,
-        unit_price: priceNum,
-        pricing_unit: formPricingUnit,
-        currency: formCurrency.toUpperCase(),
-        location: formLocation.trim() || null,
-        vendor: formVendor.trim() || null,
-        source_type: formSourceType,
-        verification_status: formVerificationStatus,
-        notes: formNotes.trim() || null,
-        is_active: true,
-      };
-
-      if (editingPrice) {
-        await pricingApi.update(editingPrice.id, payload);
-        showNotification(`Price record '${formName}' updated successfully.`);
-      } else {
-        await pricingApi.create(payload);
-        showNotification(`New price '${formName}' added to catalog.`);
-      }
-      setPriceModalOpen(false);
-      loadPrices();
-    } catch (err: any) {
-      setFormError(err.message || 'Failed to save price record.');
-    }
-  };
-
-  const handleDeletePrice = async (id: number, name: string) => {
-    if (!confirm(`Are you sure you want to delete '${name}'?`)) return;
-    try {
-      await pricingApi.delete(id);
-      showNotification(`Price record deleted.`);
-      loadPrices();
-    } catch (err: any) {
-      showNotification(`Failed to delete: ${err.message}`, 'error');
-    }
-  };
-
-  const handleSaveAssumption = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!asParam.trim() || !asValue.trim() || !asUnit.trim()) {
-      setAsError('Parameter name, value, and unit are required.');
-      return;
-    }
-
-    try {
-      await assumptionsApi.create({
-        parameter: asParam.trim(),
-        category: asCategory,
-        value: asValue.trim(),
-        unit: asUnit.trim(),
-        source_type: asSource,
-        description: asDesc.trim() || null,
-        reference_notes: asNotes.trim() || null,
-        verification_status: 'VERIFIED',
-      });
-      showNotification(`Assumption '${asParam}' saved.`);
-      setAssumptionModalOpen(false);
-      setAsParam('');
-      setAsValue('');
-      setAsDesc('');
-      setAsNotes('');
-      loadAssumptions();
-    } catch (err: any) {
-      setAsError(err.message || 'Failed to save assumption.');
-    }
-  };
 
   const filteredPrices = prices.filter((p) => {
     if (!searchQuery) return true;
@@ -370,22 +210,20 @@ export const PricingAssumptionsPage: React.FC = () => {
         <div className="flex items-center bg-slate-100 p-1 rounded-xl self-start md:self-auto border border-slate-200">
           <button
             onClick={() => setActiveTab('PRICING')}
-            className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
-              activeTab === 'PRICING'
+            className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${activeTab === 'PRICING'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
-            }`}
+              }`}
           >
             <DollarSign className="w-4 h-4 text-emerald-600" />
             <span>Pricing Catalog ({prices.length})</span>
           </button>
           <button
             onClick={() => setActiveTab('ASSUMPTIONS')}
-            className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
-              activeTab === 'ASSUMPTIONS'
+            className={`flex items-center space-x-2 px-4 py-2 rounded-lg text-sm font-semibold transition-all ${activeTab === 'ASSUMPTIONS'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
-            }`}
+              }`}
           >
             <Sliders className="w-4 h-4 text-emerald-600" />
             <span>Assumptions ({assumptions.length})</span>
@@ -396,11 +234,11 @@ export const PricingAssumptionsPage: React.FC = () => {
       {/* Notification Banner */}
       {notification && (
         <div
-          className={`p-4 rounded-xl border flex items-center justify-between ${
-            notification.type === 'success'
+          role="alert"
+          className={`p-4 rounded-xl border flex items-center justify-between ${notification.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-rose-50 border-rose-200 text-rose-800'
-          }`}
+            }`}
         >
           <div className="flex items-center space-x-2 text-sm font-medium">
             {notification.type === 'success' ? (
@@ -461,24 +299,15 @@ export const PricingAssumptionsPage: React.FC = () => {
               </select>
             </div>
 
-            {/* Actions */}
+            {/* Read-only global catalog notice */}
             <div className="flex items-center space-x-3 w-full md:w-auto justify-end">
-              {prices.length === 0 && (
-                <button
-                  onClick={handleSeedDefaults}
-                  className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300 transition-colors"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Seed Defaults</span>
-                </button>
-              )}
-              <button
-                onClick={() => handleOpenPriceModal()}
-                className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm shadow-emerald-600/20 transition-all"
+              <div
+                data-testid="pricing-readonly-badge"
+                className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700"
               >
-                <Plus className="w-4 h-4" />
-                <span>Add Price Record</span>
-              </button>
+                <ShieldCheck className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>Shared platform reference pricing is read-only. Event-specific overrides can be managed separately.</span>
+              </div>
             </div>
           </div>
 
@@ -490,15 +319,8 @@ export const PricingAssumptionsPage: React.FC = () => {
               <Tag className="w-8 h-8 text-slate-400 mx-auto mb-2" />
               <h3 className="text-base font-bold text-slate-800">No Pricing Records Found</h3>
               <p className="text-sm text-slate-500 mt-1 max-w-md mx-auto">
-                No prices match the active filters. You can add a new price or load baseline defaults.
+                No prices match the active filters.
               </p>
-              <button
-                onClick={handleSeedDefaults}
-                className="mt-4 inline-flex items-center space-x-2 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>Seed Baseline Campus Rates</span>
-              </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -554,22 +376,6 @@ export const PricingAssumptionsPage: React.FC = () => {
 
                   <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-400">
                     <span>Valid from {price.valid_from}</span>
-                    <div className="flex items-center space-x-2">
-                      <button
-                        onClick={() => handleOpenPriceModal(price)}
-                        className="p-1.5 hover:bg-slate-100 text-slate-600 rounded-lg transition-colors"
-                        title="Edit price"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDeletePrice(price.id, price.name)}
-                        className="p-1.5 hover:bg-rose-50 text-rose-600 rounded-lg transition-colors"
-                        title="Delete price"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
                   </div>
                 </div>
               ))}
@@ -596,13 +402,13 @@ export const PricingAssumptionsPage: React.FC = () => {
               </select>
             </div>
 
-            <button
-              onClick={() => setAssumptionModalOpen(true)}
-              className="inline-flex items-center space-x-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm shadow-emerald-600/20 transition-all self-end md:self-auto"
+            <div
+              data-testid="assumptions-readonly-badge"
+              className="inline-flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700"
             >
-              <Plus className="w-4 h-4" />
-              <span>Add Assumption</span>
-            </button>
+              <ShieldCheck className="w-4 h-4 text-slate-500" />
+              <span>Global defaults are read-only; overrides are scoped per event</span>
+            </div>
           </div>
 
           {loadingAssumptions ? (
@@ -654,298 +460,6 @@ export const PricingAssumptionsPage: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: ADD/EDIT PRICE */}
-      {priceModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b pb-3">
-              <h3 className="text-lg font-bold text-slate-900">
-                {editingPrice ? 'Edit Pricing Benchmark' : 'Add New Pricing Record'}
-              </h3>
-              <button onClick={() => setPriceModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {formError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">
-                {formError}
-              </div>
-            )}
-
-            <form onSubmit={handleSavePrice} className="space-y-4 text-sm">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Item or Service Name *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Auditorium Sound System"
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Cost Category *</label>
-                  <select
-                    value={formCategory}
-                    onChange={(e) => setFormCategory(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                  >
-                    {COST_CATEGORIES.filter((c) => c.value).map((c) => (
-                      <option key={c.value} value={c.value}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Pricing Basis *</label>
-                  <select
-                    value={formPricingUnit}
-                    onChange={(e) => setFormPricingUnit(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                  >
-                    {PRICING_UNITS.map((u) => (
-                      <option key={u} value={u}>
-                        {u.replace('PER_', 'Per ')}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Unit Price (₹) *</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    required
-                    value={formUnitPrice}
-                    onChange={(e) => setFormUnitPrice(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Currency</label>
-                  <input
-                    type="text"
-                    value={formCurrency}
-                    onChange={(e) => setFormCurrency(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 uppercase"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Location / Venue</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Main Auditorium"
-                    value={formLocation}
-                    onChange={(e) => setFormLocation(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Vendor / Provider</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Campus Sound Crew"
-                    value={formVendor}
-                    onChange={(e) => setFormVendor(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Source Authority</label>
-                  <select
-                    value={formSourceType}
-                    onChange={(e) => setFormSourceType(e.target.value as PriceSourceType)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                  >
-                    <option value="REFERENCE">Reference Catalog</option>
-                    <option value="USER_PROVIDED">User Confirmed Quote</option>
-                    <option value="ACTUAL">Actual Invoice</option>
-                    <option value="ESTIMATED">System Estimate</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Verification Status</label>
-                  <select
-                    value={formVerificationStatus}
-                    onChange={(e) => setFormVerificationStatus(e.target.value as PriceVerificationStatus)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500"
-                  >
-                    <option value="VERIFIED">Verified</option>
-                    <option value="PROVISIONAL">Provisional</option>
-                    <option value="UNVERIFIED">Unverified</option>
-                    <option value="EXPIRED">Expired</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Documentation & Notes</label>
-                <textarea
-                  rows={2}
-                  placeholder="Context, contract terms, or benchmark source"
-                  value={formNotes}
-                  onChange={(e) => setFormNotes(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 text-xs"
-                />
-              </div>
-
-              <div className="flex justify-end space-x-3 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => setPriceModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold shadow-sm"
-                >
-                  Save Record
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: ADD ASSUMPTION */}
-      {assumptionModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-xl space-y-4">
-            <div className="flex items-center justify-between border-b pb-3">
-              <h3 className="text-lg font-bold text-slate-900">Add Planning Assumption</h3>
-              <button onClick={() => setAssumptionModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {asError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-rose-700 text-sm">{asError}</div>
-            )}
-
-            <form onSubmit={handleSaveAssumption} className="space-y-4 text-sm">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Parameter Key *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. meal_participation_rate_default"
-                  value={asParam}
-                  onChange={(e) => setAsParam(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-xs"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Category *</label>
-                  <select
-                    value={asCategory}
-                    onChange={(e) => setAsCategory(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  >
-                    <option value="FOOD">FOOD</option>
-                    <option value="WASTE">WASTE</option>
-                    <option value="SCHEDULING">SCHEDULING</option>
-                    <option value="OPERATIONS">OPERATIONS</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Source Provenance</label>
-                  <select
-                    value={asSource}
-                    onChange={(e) => setAsSource(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  >
-                    <option value="REFERENCE">REFERENCE</option>
-                    <option value="USER_PROVIDED">USER_PROVIDED</option>
-                    <option value="ASSUMED">ASSUMED</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Value *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. 0.85"
-                    value={asValue}
-                    onChange={(e) => setAsValue(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Unit *</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. ratio, items/person"
-                    value={asUnit}
-                    onChange={(e) => setAsUnit(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Description</label>
-                <input
-                  type="text"
-                  placeholder="Brief description of the parameter"
-                  value={asDesc}
-                  onChange={(e) => setAsDesc(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Reference Notes / Citation</label>
-                <textarea
-                  rows={2}
-                  placeholder="Empirical basis or policy guideline"
-                  value={asNotes}
-                  onChange={(e) => setAsNotes(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                />
-              </div>
-
-              <div className="flex justify-end space-x-3 pt-3 border-t">
-                <button
-                  type="button"
-                  onClick={() => setAssumptionModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 font-semibold shadow-sm"
-                >
-                  Save Assumption
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

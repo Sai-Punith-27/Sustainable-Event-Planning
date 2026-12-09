@@ -6,3 +6,7 @@ export * from './food';
 export * from './waste';
 export * from './planning';
 export * from './completePlan';
+export * from './auth';
+export * from './governance';
+export * from './collaboration';
+export * from './planVersion';

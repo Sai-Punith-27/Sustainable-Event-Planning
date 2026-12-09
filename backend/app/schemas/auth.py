@@ -1,5 +1,5 @@
 from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 
 from backend.app.schemas.user import UserResponse
 from backend.app.schemas.membership import MembershipResponse
@@ -10,6 +10,26 @@ class LoginRequest(BaseModel):
 
     email: EmailStr
     password: str
+
+
+class DevLoginRequest(BaseModel):
+    """Payload for development-only login authentication."""
+
+    email: EmailStr
+    password: str
+
+    @field_validator("password")
+    @classmethod
+    def validate_non_empty_password(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("Password must not be empty.")
+        return value
+
+
+class DevAuthStatusResponse(BaseModel):
+    """Non-sensitive authentication mode status for the login UI."""
+
+    development_login_enabled: bool
 
 
 class TokenResponse(BaseModel):

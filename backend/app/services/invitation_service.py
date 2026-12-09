@@ -19,6 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
+from backend.app.core.db_safety import require_postgresql_governance
 from backend.app.core.security import (
     generate_invitation_token,
     hash_invitation_token,
@@ -335,10 +336,10 @@ class InvitationService:
 
         # 2. Atomic row lock on invitation
         query = db.query(Invitation).filter(Invitation.token_hash == token_hash)
-        try:
+        if require_postgresql_governance(db, operation="accept_invitation"):
             invitation = query.with_for_update().first()
-        except Exception:
-            # Fallback for SQLite / engines without with_for_update support
+        else:
+            # Explicit development/test SQLite fallback without FOR UPDATE support
             invitation = query.first()
 
         if not invitation:

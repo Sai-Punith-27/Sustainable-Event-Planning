@@ -13,6 +13,12 @@ from backend.app.api.dependencies.auth import (
     validate_bootstrap_secret,
     oauth2_scheme,
 )
+from backend.app.api.dependencies.event_auth import (
+    EventAccessContext,
+    require_event_permission,
+    require_event_owner_or_admin,
+    require_event_admin,
+)
 
 __all__ = [
     "get_db",
@@ -26,4 +32,8 @@ __all__ = [
     "validate_origin_and_csrf",
     "validate_bootstrap_secret",
     "oauth2_scheme",
+    "EventAccessContext",
+    "require_event_permission",
+    "require_event_owner_or_admin",
+    "require_event_admin",
 ]

@@ -942,4 +942,153 @@ def test_per_meal_dietary_override_precedence():
     assert m2.non_veg_servings == 120
 
 
+# =========================================================================
+# Food-Cost Assumptions & Independent Category Pricing Regression Tests
+# =========================================================================
+
+def test_default_reference_rates_and_non_quotation_status(db_session):
+    """
+    Verifies initial defaults: Main Lunch ₹150, Dinner ₹150, Snacks Standard ₹80
+    (with Budget ₹50 & Premium ₹100), and Refreshments ₹40 — all marked PROVISIONAL.
+    """
+    from backend.app.planning.assumption_engine.manager import AssumptionResolver
+    from backend.app.schemas.assumption import AssumptionVerificationStatus
+
+    expected_rates = {
+        "meal_cost_per_serving_lunch": "150.00",
+        "meal_cost_per_serving_dinner": "150.00",
+        "meal_cost_per_serving_snacks": "80.00",
+        "meal_cost_per_serving_snacks_budget": "50.00",
+        "meal_cost_per_serving_snacks_standard": "80.00",
+        "meal_cost_per_serving_snacks_premium": "100.00",
+        "meal_cost_per_serving_refreshments": "40.00",
+    }
+    for param, expected_val in expected_rates.items():
+        res = AssumptionResolver.resolve(db=db_session, parameter=param, category="FOOD")
+        assert res.is_resolved is True
+        assert res.value == expected_val
+        assert res.verification_status == AssumptionVerificationStatus.PROVISIONAL
+        assert "not a verified catering quotation" in (res.reference_notes or "").lower()
+
+
+def test_independent_categories_snack_tiers_and_sum_calculation(db_session):
+    """
+    Verifies independent calculation (portions * selected rate) across all four categories,
+    three snack pricing tiers (Budget ₹50, Standard ₹80 default, Premium ₹100),
+    isolation across rate edits, and total = sum of all category costs.
+    """
+    from backend.app.planning.modules.food.schemas import SnackPricingTier
+    from backend.app.planning.assumption_engine.manager import AssumptionResolver
+
+    resolved = {}
+    for key in (
+        "meal_participation_rate_default",
+        "meal_cost_per_serving_lunch",
+        "meal_cost_per_serving_dinner",
+        "meal_cost_per_serving_snacks",
+        "meal_cost_per_serving_snacks_budget",
+        "meal_cost_per_serving_snacks_standard",
+        "meal_cost_per_serving_snacks_premium",
+        "meal_cost_per_serving_refreshments",
+        "food_vegetarian_cost_factor",
+        "food_waste_percentage",
+        "food_serving_weight_kg_default",
+    ):
+        r = AssumptionResolver.resolve(db=db_session, parameter=key, category="FOOD")
+        if r.is_resolved:
+            resolved[key] = r
+
+    # 1. Default Snack tier = STANDARD (₹80), even under VEGETARIAN mode
+    req_default = FoodPlanRequest(
+        event_id=1,
+        default_dietary_preference=DietaryPreference.VEGETARIAN,
+        meals=[
+            MealInput(meal_type=MealType.LUNCH, name="Main Lunch", user_servings=100),
+            MealInput(meal_type=MealType.DINNER, name="Dinner", user_servings=80),
+            MealInput(meal_type=MealType.SNACKS, name="Snacks", user_servings=120),
+            MealInput(meal_type=MealType.REFRESHMENTS, name="Refreshments", user_servings=150),
+        ],
+    )
+    res_def = FoodCalculator.calculate(
+        request=req_default,
+        event_name="Eco Summit",
+        event_type="SUMMIT",
+        expected_attendees=150,
+        resolved_assumptions=resolved,
+        constraints=[],
+    )
+    by_type = {m.meal_type: m for m in res_def.meal_plans}
+    assert by_type[MealType.LUNCH].unit_cost == Decimal("150.00")
+    assert by_type[MealType.LUNCH].total_cost == Decimal("15000.00")
+    assert by_type[MealType.DINNER].unit_cost == Decimal("150.00")
+    assert by_type[MealType.DINNER].total_cost == Decimal("12000.00")
+    assert by_type[MealType.SNACKS].pricing_tier == SnackPricingTier.STANDARD
+    assert by_type[MealType.SNACKS].unit_cost == Decimal("80.00")
+    assert by_type[MealType.SNACKS].total_cost == Decimal("9600.00")
+    assert by_type[MealType.REFRESHMENTS].unit_cost == Decimal("40.00")
+    assert by_type[MealType.REFRESHMENTS].total_cost == Decimal("6000.00")
+    assert res_def.cost_summary.estimated_total_cost == Decimal("42600.00")
+
+    # 2. Switch Snacks to BUDGET (₹50) & edit Refreshments rate independently (₹60):
+    # Lunch (₹150) & Dinner (₹150) must stay untouched!
+    req_budget_edit = FoodPlanRequest(
+        event_id=1,
+        default_dietary_preference=DietaryPreference.MIXED,
+        meals=[
+            MealInput(meal_type=MealType.LUNCH, name="Main Lunch", user_servings=100),
+            MealInput(meal_type=MealType.DINNER, name="Dinner", user_servings=80),
+            MealInput(
+                meal_type=MealType.SNACKS,
+                name="Snacks",
+                user_servings=120,
+                pricing_tier=SnackPricingTier.BUDGET,
+            ),
+            MealInput(
+                meal_type=MealType.REFRESHMENTS,
+                name="Refreshments",
+                user_servings=150,
+                user_unit_cost=Decimal("60.00"),
+            ),
+        ],
+    )
+    res_budget = FoodCalculator.calculate(
+        request=req_budget_edit,
+        event_name="Eco Summit",
+        event_type="SUMMIT",
+        expected_attendees=150,
+        resolved_assumptions=resolved,
+        constraints=[],
+    )
+    by_type_b = {m.meal_type: m for m in res_budget.meal_plans}
+    assert by_type_b[MealType.LUNCH].unit_cost == Decimal("150.00")
+    assert by_type_b[MealType.DINNER].unit_cost == Decimal("150.00")
+    assert by_type_b[MealType.SNACKS].pricing_tier == SnackPricingTier.BUDGET
+    assert by_type_b[MealType.SNACKS].unit_cost == Decimal("50.00")
+    assert by_type_b[MealType.SNACKS].total_cost == Decimal("6000.00")
+    assert by_type_b[MealType.REFRESHMENTS].unit_cost == Decimal("60.00")
+    assert by_type_b[MealType.REFRESHMENTS].total_cost == Decimal("9000.00")
+    assert res_budget.cost_summary.estimated_total_cost == Decimal("42000.00")
+
+    # 3. Switch Snacks to PREMIUM (₹100)
+    req_premium = FoodPlanRequest(
+        event_id=1,
+        meals=[
+            MealInput(meal_type=MealType.LUNCH, user_servings=100),
+            MealInput(meal_type=MealType.SNACKS, user_servings=100, pricing_tier=SnackPricingTier.PREMIUM),
+        ],
+    )
+    res_prem = FoodCalculator.calculate(
+        request=req_premium,
+        event_name="Eco Summit",
+        event_type="SUMMIT",
+        expected_attendees=100,
+        resolved_assumptions=resolved,
+        constraints=[],
+    )
+    assert res_prem.meal_plans[0].unit_cost == Decimal("150.00")
+    assert res_prem.meal_plans[1].pricing_tier == SnackPricingTier.PREMIUM
+    assert res_prem.meal_plans[1].unit_cost == Decimal("100.00")
+    assert res_prem.cost_summary.estimated_total_cost == Decimal("25000.00")
+
+
 

@@ -31,10 +31,12 @@ import {
   MealType,
   DietaryPreference,
   FoodPricingUnit,
+  SnackPricingTier,
   MealInput,
   FoodPlanRequest,
 } from '../types/food';
 import { foodApi } from '../api/food';
+import { assumptionsApi, AssumptionItem } from '../api/assumptions';
 import { BasicSuggestionBanner } from '../components/recommendations/BasicSuggestionBanner';
 import { ActionConfirmationModal } from '../components/recommendations/ActionConfirmationModal';
 import { RecommendationCenterDrawer } from '../components/recommendations/RecommendationCenterDrawer';
@@ -58,19 +60,19 @@ const SUPPORTED_MEAL_OPTIONS: MealOptionMeta[] = [
   {
     type: 'LUNCH',
     label: 'Lunch',
-    description: 'Midday meal for attendees',
+    description: 'Main Lunch • Provisional default: ₹150 / person',
     icon: <Utensils className="w-5 h-5 text-emerald-600" />,
   },
   {
     type: 'DINNER',
     label: 'Dinner',
-    description: 'Evening dinner service',
+    description: 'Evening dinner • Provisional default: ₹150 / person',
     icon: <Moon className="w-5 h-5 text-indigo-600" />,
   },
   {
     type: 'SNACKS',
     label: 'Snacks',
-    description: 'Finger foods & break snacks',
+    description: 'Budget ₹50 • Standard ₹80 (default) • Premium ₹100 / person',
     icon: <Cookie className="w-5 h-5 text-orange-600" />,
   },
   {
@@ -82,9 +84,33 @@ const SUPPORTED_MEAL_OPTIONS: MealOptionMeta[] = [
   {
     type: 'REFRESHMENTS',
     label: 'Refreshments',
-    description: 'Beverages, water & light snacks',
+    description: 'Beverages & light service • Provisional default: ₹40 / person',
     icon: <Sparkles className="w-5 h-5 text-sky-600" />,
   },
+];
+
+const CATEGORY_DEFAULT_RATES: Record<MealType, number> = {
+  LUNCH: 150,
+  DINNER: 150,
+  SNACKS: 80,
+  REFRESHMENTS: 40,
+  BREAKFAST: 150,
+  HIGH_TEA: 150,
+};
+
+const CATEGORY_DISPLAY_NAMES: Record<MealType, string> = {
+  LUNCH: 'Main Lunch',
+  DINNER: 'Dinner',
+  SNACKS: 'Snacks',
+  REFRESHMENTS: 'Refreshments',
+  BREAKFAST: 'Breakfast',
+  HIGH_TEA: 'High Tea',
+};
+
+const SNACK_TIER_OPTIONS: { id: SnackPricingTier; label: string; rate: number; badge?: string }[] = [
+  { id: 'BUDGET', label: 'Budget', rate: 50 },
+  { id: 'STANDARD', label: 'Standard', rate: 80, badge: 'Default' },
+  { id: 'PREMIUM', label: 'Premium', rate: 100 },
 ];
 
 const PARAMETER_LABEL_MAP: Record<string, string> = {
@@ -99,6 +125,9 @@ const PARAMETER_LABEL_MAP: Record<string, string> = {
   meal_cost_per_serving_breakfast: 'Breakfast cost per portion',
   meal_cost_per_serving_dinner: 'Dinner cost per portion',
   meal_cost_per_serving_snacks: 'Snacks cost per portion',
+  meal_cost_per_serving_snacks_budget: 'Snacks Budget tier rate',
+  meal_cost_per_serving_snacks_standard: 'Snacks Standard tier rate',
+  meal_cost_per_serving_snacks_premium: 'Snacks Premium tier rate',
   meal_cost_per_serving_high_tea: 'High tea cost per portion',
   meal_cost_per_serving_refreshments: 'Refreshments cost per portion',
   meal_cost_per_serving_default: 'Default cost per portion',
@@ -179,6 +208,9 @@ export const FoodPlanningPage: React.FC = () => {
   const [isCalculating, setIsCalculating] = useState<boolean>(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [savedFoodAssumptions, setSavedFoodAssumptions] = useState<Record<string, AssumptionItem>>({});
+  const [savingCategoryRate, setSavingCategoryRate] = useState<MealType | null>(null);
+  const [rateFeedback, setRateFeedback] = useState<Partial<Record<MealType, string>>>({});
 
   // Recommendations State (Milestone 3.1)
   const [suggestions, setSuggestions] = useState<BasicSuggestion[]>([]);
@@ -257,6 +289,31 @@ export const FoodPlanningPage: React.FC = () => {
     }
   }, [eventId]);
 
+  // Load any event-scoped food cost assumptions so editable rates (e.g., Refreshments ₹40) reflect saved values
+  useEffect(() => {
+    if (!event?.id) {
+      setSavedFoodAssumptions({});
+      return;
+    }
+    let active = true;
+    assumptionsApi
+      .list('FOOD', event.id)
+      .then((items) => {
+        if (!active || !Array.isArray(items)) return;
+        const map: Record<string, AssumptionItem> = {};
+        items.forEach((item) => {
+          if (item.event_id === event.id) {
+            map[item.parameter] = item;
+          }
+        });
+        setSavedFoodAssumptions(map);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [event?.id]);
+
   // Ensure selected day is within range
   useEffect(() => {
     if (selectedDay > durationDays) {
@@ -284,6 +341,7 @@ export const FoodPlanningPage: React.FC = () => {
           meal_type: mealType,
           day: day,
           name: durationDays > 1 ? `Day ${day} ${mealType.toLowerCase()}` : undefined,
+          ...(mealType === 'SNACKS' ? { pricing_tier: 'STANDARD' as SnackPricingTier } : {}),
         };
         return {
           ...prev,
@@ -413,6 +471,91 @@ export const FoodPlanningPage: React.FC = () => {
   const handleNext = () => {
     const targetId = eventId || event?.id;
     navigate(`/events/${targetId}/waste`);
+  };
+
+  // Independent per-category rate handlers (changing one category never mutates any other)
+  const getCategoryDisplayedRate = (mealType: MealType): string => {
+    const matching = foodConfig.meals.filter((m) => m.meal_type === mealType);
+    const explicitMeal = matching.find((m) => m.user_unit_cost !== undefined && m.user_unit_cost !== null && m.user_unit_cost !== '');
+    if (explicitMeal) {
+      return String(explicitMeal.user_unit_cost);
+    }
+    if (mealType === 'SNACKS') {
+      const tier = matching.find((m) => m.pricing_tier)?.pricing_tier || 'STANDARD';
+      const tierMeta = SNACK_TIER_OPTIONS.find((t) => t.id === tier);
+      if (tierMeta) return String(tierMeta.rate);
+    }
+    const saved = savedFoodAssumptions[`meal_cost_per_serving_${mealType.toLowerCase()}`];
+    if (saved?.value) {
+      return String(Number(saved.value));
+    }
+    return String(CATEGORY_DEFAULT_RATES[mealType] ?? 150);
+  };
+
+  const getSelectedSnackTier = (): SnackPricingTier | null => {
+    const snackMeals = foodConfig.meals.filter((m) => m.meal_type === 'SNACKS');
+    const hasCustom = snackMeals.some(
+      (m) => m.user_unit_cost !== undefined && m.user_unit_cost !== null && m.user_unit_cost !== ''
+    );
+    if (hasCustom) return null;
+    return snackMeals.find((m) => m.pricing_tier)?.pricing_tier || 'STANDARD';
+  };
+
+  const handleCategoryRateChange = (mealType: MealType, rawValue: string) => {
+    const cleaned = rawValue.trim();
+    const numericVal = cleaned === '' ? undefined : Number(cleaned);
+    if (numericVal !== undefined && (isNaN(numericVal) || numericVal < 0)) return;
+    setRateFeedback((prev) => ({ ...prev, [mealType]: undefined }));
+    setFoodConfig((prev) => ({
+      ...prev,
+      meals: prev.meals.map((m) =>
+        m.meal_type === mealType
+          ? { ...m, user_unit_cost: numericVal }
+          : m
+      ),
+    }));
+  };
+
+  const handleSelectSnackTier = (tier: SnackPricingTier) => {
+    setRateFeedback((prev) => ({ ...prev, SNACKS: undefined }));
+    setFoodConfig((prev) => ({
+      ...prev,
+      meals: prev.meals.map((m) =>
+        m.meal_type === 'SNACKS'
+          ? { ...m, pricing_tier: tier, user_unit_cost: undefined }
+          : m
+      ),
+    }));
+  };
+
+  const handleSaveCategoryAssumption = async (mealType: MealType) => {
+    if (!event?.id) return;
+    const rateStr = getCategoryDisplayedRate(mealType);
+    const rateNum = Number(rateStr);
+    if (isNaN(rateNum) || rateNum < 0) return;
+    const paramKey = `meal_cost_per_serving_${mealType.toLowerCase()}`;
+    setSavingCategoryRate(mealType);
+    try {
+      const existing = savedFoodAssumptions[paramKey];
+      const payload = {
+        event_id: event.id,
+        category: 'FOOD',
+        parameter: paramKey,
+        value: rateNum.toFixed(2),
+        unit: 'INR/person',
+        source_type: 'USER_PROVIDED',
+        description: `Organizer-edited rate per person for ${CATEGORY_DISPLAY_NAMES[mealType]}`,
+      };
+      const saved = existing
+        ? await assumptionsApi.update(existing.id, payload)
+        : await assumptionsApi.create(payload);
+      setSavedFoodAssumptions((prev) => ({ ...prev, [paramKey]: saved }));
+      setRateFeedback((prev) => ({ ...prev, [mealType]: 'Saved assumption' }));
+    } catch {
+      setRateFeedback((prev) => ({ ...prev, [mealType]: 'Applied for this estimate' }));
+    } finally {
+      setSavingCategoryRate(null);
+    }
   };
 
   // Helper for per-meal customization
@@ -617,6 +760,124 @@ export const FoodPlanningPage: React.FC = () => {
               ))
             )}
           </div>
+
+          {/* Independent Category Pricing & Assumptions Controls */}
+          {foodConfig.meals.length > 0 && foodConfig.costApproach === 'ESTIMATE' && (
+            <div
+              data-testid="category-pricing-panel"
+              className="mt-6 p-5 rounded-2xl bg-slate-50/90 border border-slate-200 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Category Pricing Rates (Per Person)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Proposed initial planning defaults requiring organizer confirmation (not verified catering quotations). Each category is priced independently.
+                  </p>
+                </div>
+                <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-800 self-start">
+                  Provisional defaults • Editable
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {Array.from(new Set(foodConfig.meals.map((m) => m.meal_type))).map((mealType) => {
+                  const categoryLabel = CATEGORY_DISPLAY_NAMES[mealType] || mealType;
+                  const defaultRate = CATEGORY_DEFAULT_RATES[mealType] ?? 150;
+                  const currentRate = getCategoryDisplayedRate(mealType);
+                  const snackTier = mealType === 'SNACKS' ? getSelectedSnackTier() : null;
+
+                  return (
+                    <div
+                      key={mealType}
+                      data-testid={`category-pricing-${mealType.toLowerCase()}`}
+                      className="p-4 bg-white rounded-xl border border-slate-200 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold text-slate-900 block">
+                            {categoryLabel}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {mealType === 'SNACKS'
+                              ? 'Default: Standard (₹80/person)'
+                              : `Provisional default: ₹${defaultRate} / person`}
+                          </span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-extrabold text-slate-800">
+                          ₹{currentRate || defaultRate}/person
+                        </span>
+                      </div>
+
+                      {mealType === 'SNACKS' && (
+                        <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Snacks pricing levels">
+                          {SNACK_TIER_OPTIONS.map((tier) => {
+                            const active = snackTier === tier.id;
+                            return (
+                              <button
+                                key={tier.id}
+                                type="button"
+                                onClick={() => handleSelectSnackTier(tier.id)}
+                                aria-pressed={active}
+                                className={`px-2 py-2 rounded-lg border text-center transition-all focus:outline-none ${
+                                  active
+                                    ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-bold ring-1 ring-emerald-500/30'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                                }`}
+                              >
+                                <span className="block text-[11px] font-bold">
+                                  {tier.label}
+                                </span>
+                                <span className="block text-xs font-extrabold">₹{tier.rate}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <label
+                          htmlFor={`category-rate-${mealType.toLowerCase()}`}
+                          className="text-[11px] font-medium text-slate-600"
+                        >
+                          {mealType === 'REFRESHMENTS' ? 'Refreshments assumption (₹):' : 'Custom rate (₹):'}
+                        </label>
+                        <div className="relative flex-1 min-w-[90px]">
+                          <span className="absolute inset-y-0 left-0 pl-2.5 flex items-center text-slate-400 font-bold text-xs">
+                            ₹
+                          </span>
+                          <input
+                            id={`category-rate-${mealType.toLowerCase()}`}
+                            type="number"
+                            min="0"
+                            step="1"
+                            aria-label={`${categoryLabel} rate per person`}
+                            value={currentRate}
+                            onChange={(e) => handleCategoryRateChange(mealType, e.target.value)}
+                            className="w-full pl-6 pr-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveCategoryAssumption(mealType)}
+                          disabled={!event?.id || savingCategoryRate === mealType}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 disabled:opacity-50"
+                        >
+                          {savingCategoryRate === mealType ? 'Saving…' : 'Save assumption'}
+                        </button>
+                      </div>
+                      {rateFeedback[mealType] && (
+                        <span className="text-[11px] font-medium text-emerald-700 block">
+                          {rateFeedback[mealType]}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* ========================================================================= */}
@@ -1241,6 +1502,31 @@ export const FoodPlanningPage: React.FC = () => {
                       Pricing: {foodPlanResponse.cost_summary.pricing_approach.toLowerCase().replace(/_/g, ' ')}
                     </p>
                   )}
+
+                  {foodPlanResponse.meal_plans.length > 0 &&
+                    foodPlanResponse.cost_summary.estimated_total_cost != null && (
+                      <div
+                        data-testid="food-cost-estimate-breakdown"
+                        className="mt-3 pt-2.5 border-t border-slate-100 space-y-1 text-[11px]"
+                      >
+                        {foodPlanResponse.meal_plans.map((meal, idx) => (
+                          <div key={idx} className="flex items-center justify-between text-slate-600 gap-2">
+                            <span className="truncate font-medium text-slate-700">
+                              {meal.name || CATEGORY_DISPLAY_NAMES[meal.meal_type] || meal.meal_type}
+                              {meal.meal_type === 'SNACKS' && meal.pricing_tier
+                                ? ` (${meal.pricing_tier.charAt(0) + meal.pricing_tier.slice(1).toLowerCase()})`
+                                : ''}
+                              {meal.unit_cost != null ? ` • ₹${Number(meal.unit_cost).toFixed(0)}/person` : ''}
+                            </span>
+                            <span className="font-bold text-slate-900 whitespace-nowrap">
+                              {meal.estimated_servings != null && meal.unit_cost != null
+                                ? `${meal.estimated_servings} × ₹${Number(meal.unit_cost).toFixed(0)} = ₹${Number(meal.total_cost || 0).toLocaleString()}`
+                                : `Subtotal: ₹${Number(meal.total_cost || 0).toLocaleString()}`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                 </div>
 
                 {/* 3. Food Waste Card */}
@@ -1477,30 +1763,44 @@ export const FoodPlanningPage: React.FC = () => {
                       Cost is based on your specified total catering contract quote of <strong className="text-slate-900">₹{Number(foodPlanResponse.cost_summary.estimated_total_cost).toLocaleString()}</strong>.
                     </p>
                   ) : foodPlanResponse.cost_summary.pricing_approach === 'USER_PROVIDED_UNIT' ? (
-                    <div className="space-y-1.5">
+                    <div className="space-y-2">
                       <p className="text-slate-600">
                         Cost is calculated from your entered rate per portion:
                       </p>
                       <div className="bg-white rounded-xl p-3 border border-slate-200/80 font-mono text-slate-800 text-xs">
                         {foodPlanResponse.total_estimated_servings} portions × ₹{Number(foodConfig.known_unit_cost || 0)} per portion = ₹{Number(foodPlanResponse.cost_summary.estimated_total_cost).toLocaleString()}
                       </div>
+                      <div className="text-xs font-semibold text-slate-800 flex justify-between pt-1">
+                        <span>Total catering cost:</span>
+                        <span>₹{Number(foodPlanResponse.cost_summary.estimated_total_cost).toLocaleString()}</span>
+                      </div>
                     </div>
                   ) : foodPlanResponse.cost_summary.estimated_total_cost != null ? (
                     <div className="space-y-2">
                       <p className="text-slate-600">
-                        Cost is estimated using reference catering rates for campus events:
+                        Cost is estimated using provisional catering rates (not verified vendor quotations):
                       </p>
-                      <div className="bg-white rounded-xl p-3 border border-slate-200/80 space-y-1.5">
-                        {foodPlanResponse.meal_plans.map((meal, idx) => (
-                          <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between text-xs gap-1">
-                            <span className="font-semibold text-slate-800">
-                              {meal.name || meal.meal_type}
-                            </span>
-                            <span className="text-slate-600 font-mono text-[11px]">
-                              {meal.estimated_servings} portions × ₹{Number(meal.unit_cost || 0).toFixed(2)} = ₹{Number(meal.total_cost || 0).toLocaleString()}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="bg-white rounded-xl p-3 border border-slate-200/80 space-y-2">
+                        {foodPlanResponse.meal_plans.map((meal, idx) => {
+                          const tierBadge =
+                            meal.meal_type === 'SNACKS' && meal.pricing_tier
+                              ? ` (${meal.pricing_tier.charAt(0) + meal.pricing_tier.slice(1).toLowerCase()} tier)`
+                              : '';
+                          return (
+                            <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between text-xs gap-1">
+                              <span className="font-semibold text-slate-800">
+                                {meal.name || CATEGORY_DISPLAY_NAMES[meal.meal_type] || meal.meal_type}
+                                {tierBadge && <span className="text-emerald-700 font-medium">{tierBadge}</span>}
+                                <span className="ml-2 text-[11px] font-normal text-slate-500">
+                                  Rate: ₹{Number(meal.unit_cost || 0).toFixed(2)}/person
+                                </span>
+                              </span>
+                              <span className="text-slate-600 font-mono text-[11px]">
+                                {meal.estimated_servings} portions × ₹{Number(meal.unit_cost || 0).toFixed(2)} = ₹{Number(meal.total_cost || 0).toLocaleString()}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                       <div className="text-xs font-semibold text-slate-800 flex justify-between pt-1">
                         <span>Total catering cost:</span>

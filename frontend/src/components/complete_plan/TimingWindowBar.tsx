@@ -36,6 +36,18 @@ export const TimingWindowBar: React.FC<TimingWindowBarProps> = ({
     }
   }, [eventDate]);
 
+  React.useEffect(() => {
+    if (startTime) {
+      setLocalStart(startTime);
+    }
+  }, [startTime]);
+
+  React.useEffect(() => {
+    if (endTime) {
+      setLocalEnd(endTime);
+    }
+  }, [endTime]);
+
   const handleDateChange = (val: string) => {
     setLocalDate(val);
     setIsOrganizerConfirmed(true);

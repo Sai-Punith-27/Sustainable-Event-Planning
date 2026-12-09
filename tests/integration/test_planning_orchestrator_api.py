@@ -5,6 +5,12 @@ budgets, constraints, and assumptions.
 """
 
 from decimal import Decimal
+import pytest
+
+
+@pytest.fixture
+def client(auth_client):
+    return auth_client
 
 
 def test_api_planning_generate_full_flow(client):
@@ -31,18 +37,18 @@ def test_api_planning_generate_full_flow(client):
     assert event_res.status_code == 201
     event_id = event_res.json()["id"]
 
-    # 2. Add global assumptions for Food and Waste
+    # 2. Add event-scoped assumptions for Food and Waste
     assumptions = [
-        {"category": "FOOD", "parameter": "meal_participation_rate_default", "value": "1.0", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "meal_cost_per_serving_default", "value": "150.00", "unit": "INR"},
-        {"category": "FOOD", "parameter": "food_waste_percentage", "value": "0.10", "unit": "ratio"},
-        {"category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.35", "unit": "kg"},
-        {"category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
-        {"category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.40", "unit": "ratio"},
-        {"category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_participation_rate_default", "value": "1.0", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "meal_cost_per_serving_default", "value": "150.00", "unit": "INR"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_waste_percentage", "value": "0.10", "unit": "ratio"},
+        {"event_id": event_id, "category": "FOOD", "parameter": "food_serving_weight_kg_default", "value": "0.35", "unit": "kg"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.40", "unit": "ratio"},
+        {"event_id": event_id, "category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
     ]
     for a in assumptions:
-        client.post("/api/v1/assumptions", json=a)
+        assert client.post("/api/v1/assumptions", json=a).status_code == 201
 
     # 3. Call Planning Orchestrator
     plan_req = {
@@ -119,18 +125,18 @@ def test_api_planning_generate_respects_hard_constraint(client):
     )
     event_id = event_res.json()["id"]
 
-    # 2. Add assumptions
+    # 2. Add event assumptions
     client.post(
         "/api/v1/assumptions",
-        json={"category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
+        json={"event_id": event_id, "category": "WASTE", "parameter": "plastic_water_bottle_per_person", "value": "1", "unit": "items/person"},
     )
     client.post(
         "/api/v1/assumptions",
-        json={"category": "WASTE", "parameter": "packaging_cup_per_person", "value": "1", "unit": "items/person"},
+        json={"event_id": event_id, "category": "WASTE", "parameter": "packaging_cup_per_person", "value": "1", "unit": "items/person"},
     )
     client.post(
         "/api/v1/assumptions",
-        json={"category": "WASTE", "parameter": "reusable_ratio_cup", "value": "0.5", "unit": "ratio"},
+        json={"event_id": event_id, "category": "WASTE", "parameter": "reusable_ratio_cup", "value": "0.5", "unit": "ratio"},
     )
 
     # 3. Request with NOT_ALLOWED hard constraint on plastic
@@ -195,11 +201,11 @@ def test_api_planning_generate_relaxes_preferred_constraint(client):
 
     client.post(
         "/api/v1/assumptions",
-        json={"category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
+        json={"event_id": event_id, "category": "WASTE", "parameter": "packaging_plate_per_person", "value": "1", "unit": "items/person"},
     )
     client.post(
         "/api/v1/assumptions",
-        json={"category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.30", "unit": "ratio"},
+        json={"event_id": event_id, "category": "WASTE", "parameter": "reusable_ratio_plate", "value": "0.30", "unit": "ratio"},
     )
 
     plan_req = {
@@ -257,11 +263,11 @@ def test_api_planning_generate_infeasible_budget_and_approval(client):
 
     client.post(
         "/api/v1/assumptions",
-        json={"category": "FOOD", "parameter": "meal_cost_per_serving_default", "value": "100.00", "unit": "INR"},
+        json={"event_id": event_id, "category": "FOOD", "parameter": "meal_cost_per_serving_default", "value": "100.00", "unit": "INR"},
     )
     client.post(
         "/api/v1/assumptions",
-        json={"category": "FOOD", "parameter": "meal_participation_rate_default", "value": "1.0", "unit": "ratio"},
+        json={"event_id": event_id, "category": "FOOD", "parameter": "meal_participation_rate_default", "value": "1.0", "unit": "ratio"},
     )
 
     # 1. Infeasible run: allow_budget_increase=False
@@ -318,3 +324,128 @@ def test_api_planning_generate_invalid_payload_returns_422(client):
     """Test generating plan with invalid payload returns 422."""
     res = client.post("/api/v1/planning/generate", json={"event_id": "not_an_int"})
     assert res.status_code == 422
+
+
+def test_confirmed_pricing_generates_feasible_and_submits_cleanly(client):
+    """
+    Confirmed organizer pricing yields FEASIBLE plans that can be submitted cleanly (201),
+    while unconfirmed REFERENCE defaults preserve UNKNOWN and continue to fail submission with 422.
+    """
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Demo Readiness Verification Event",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 100,
+            "duration_days": 1,
+            "budget": {"total_budget": "50000.00", "currency": "INR"},
+        },
+    )
+    assert event_res.status_code == 201
+    event_id = event_res.json()["id"]
+
+    # Seed reference assumption (NOT user confirmed)
+    ref_assump = client.post(
+        "/api/v1/assumptions",
+        json={
+            "event_id": event_id,
+            "category": "FOOD",
+            "parameter": "meal_cost_per_serving_lunch",
+            "value": "150.00",
+            "unit": "INR/person",
+            "source_type": "REFERENCE",
+        },
+    )
+    assert ref_assump.status_code == 201
+
+    # 1. Unconfirmed reference pricing -> UNKNOWN + 422 BUDGET_FEASIBILITY_UNKNOWN on submit
+    unconfirmed_ctx = {
+        "food": {
+            "event_id": event_id,
+            "meals": [{"meal_type": "LUNCH", "day": 1}],
+        }
+    }
+    gen_unknown = client.post(
+        "/api/v1/planning/generate",
+        json={"event_id": event_id, "module_context": unconfirmed_ctx},
+    )
+    assert gen_unknown.status_code == 200
+    unknown_data = gen_unknown.json()
+    assert unknown_data["budget_feasibility"] == "UNKNOWN"
+    assert unknown_data["plans"][0]["budget_feasibility"] == "UNKNOWN"
+    assert unknown_data["plans"][0]["cost_evidence"]["total_upper_bound"] is None
+
+    submit_unknown = client.post(
+        f"/api/v1/events/{event_id}/plans/submit",
+        json={
+            "snapshot_data": {
+                "event_id": event_id,
+                "selected_plan": unknown_data["plans"][0],
+                "module_context": unconfirmed_ctx,
+            }
+        },
+    )
+    assert submit_unknown.status_code == 422
+    unk_detail = submit_unknown.json()["detail"]
+    assert unk_detail["error_code"] == "BUDGET_FEASIBILITY_UNKNOWN"
+    assert "selected_plan.budget_feasibility" not in unk_detail["message"]
+    assert len(unk_detail["unresolved_cost_items"]) >= 1
+    assert unk_detail["unresolved_cost_items"][0]["price_source"] == "REFERENCE"
+    assert unk_detail["unresolved_cost_items"][0]["has_upper_cost"] is False
+
+    # 2. Organizer-confirmed unit cost + confirmed waste cost assumptions -> FEASIBLE + 201 on submit
+    for param, val in [
+        ("packaging_plate_per_person", "1"),
+        ("reusable_ratio_plate", "0.5"),
+        ("packaging_single_use_cost_plate", "3.00"),
+        ("packaging_reusable_cost_plate", "5.00"),
+    ]:
+        res_a = client.post(
+            "/api/v1/assumptions",
+            json={
+                "event_id": event_id,
+                "category": "WASTE",
+                "parameter": param,
+                "value": val,
+                "unit": "INR/item" if "cost" in param else "ratio",
+                "source_type": "USER_PROVIDED",
+            },
+        )
+        assert res_a.status_code == 201
+
+    confirmed_ctx = {
+        "food": {
+            "event_id": event_id,
+            "meals": [{"meal_type": "LUNCH", "day": 1}],
+            "known_unit_cost": "150.00",
+            "cost_pricing_unit": "PER_SERVING",
+        },
+        "waste": {
+            "event_id": event_id,
+            "packaging_items": [{"item_type": "PLATE", "calculation_basis": "PER_PERSON"}],
+        },
+    }
+    gen_feasible = client.post(
+        "/api/v1/planning/generate",
+        json={"event_id": event_id, "module_context": confirmed_ctx},
+    )
+    assert gen_feasible.status_code == 200
+    feasible_data = gen_feasible.json()
+    assert feasible_data["budget_feasibility"] == "FEASIBLE"
+    selected_plan = feasible_data["plans"][0]
+    assert selected_plan["budget_feasibility"] == "FEASIBLE"
+    assert selected_plan["cost_evidence"]["total_upper_bound"] is not None
+    assert float(selected_plan["cost_evidence"]["total_upper_bound"]) <= 50000.00
+
+    submit_ok = client.post(
+        f"/api/v1/events/{event_id}/plans/submit",
+        json={
+            "snapshot_data": {
+                "event_id": event_id,
+                "selected_plan": selected_plan,
+                "module_context": confirmed_ctx,
+            }
+        },
+    )
+    assert submit_ok.status_code == 201, submit_ok.text
+    assert submit_ok.json()["status"] == "SUBMITTED"

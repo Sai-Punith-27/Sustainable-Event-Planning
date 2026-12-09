@@ -2,30 +2,61 @@
 Integration tests for the Assumptions API endpoints (/api/v1/assumptions).
 """
 
+import pytest
 
-def test_create_and_get_global_assumption(client):
-    """Test creating and retrieving a global assumption."""
-    payload = {
-        "category": "WATER",
-        "parameter": "baseline_water_allowance",
-        "value": "6",
-        "unit": "litres/day",
-        "source_type": "ASSUMED",
-        "confidence": "0.80",
-    }
-    post_res = client.post("/api/v1/assumptions", json=payload)
-    assert post_res.status_code == 201
-    created = post_res.json()
-    assert created["id"] is not None
-    assert created["event_id"] is None
-    assert created["parameter"] == "baseline_water_allowance"
-    assert created["value"] == "6"
+from backend.app.models.assumption import Assumption
 
-    # Retrieve by ID
-    get_res = client.get(f"/api/v1/assumptions/{created['id']}")
+
+@pytest.fixture
+def client(auth_client):
+    return auth_client
+
+
+def test_global_assumptions_are_read_only_over_http(client, db_session):
+    """Global assumptions (event_id IS NULL) are readable by institutions, but HTTP writes return 403."""
+    global_row = Assumption(
+        category="WATER",
+        parameter="baseline_water_allowance",
+        value="6",
+        unit="litres/day",
+        source_type="ASSUMED",
+        confidence="0.80",
+        verification_status="VERIFIED",
+    )
+    db_session.add(global_row)
+    db_session.commit()
+    db_session.refresh(global_row)
+
+    # Active member can read via list, resolve, and get-by-id
+    get_res = client.get(f"/api/v1/assumptions/{global_row.id}")
     assert get_res.status_code == 200
-    assert get_res.json()["id"] == created["id"]
+    assert get_res.json()["id"] == global_row.id
     assert get_res.json()["parameter"] == "baseline_water_allowance"
+
+    # Institutional HTTP POST/PUT/PATCH/DELETE on global assumptions are forbidden (403)
+    post_res = client.post(
+        "/api/v1/assumptions",
+        json={
+            "category": "WATER",
+            "parameter": "unauthorized_global",
+            "value": "9",
+            "unit": "litres/day",
+            "source_type": "ASSUMED",
+        },
+    )
+    assert post_res.status_code == 403
+
+    put_res = client.put(f"/api/v1/assumptions/{global_row.id}", json={"value": "99"})
+    assert put_res.status_code == 403
+
+    patch_res = client.patch(f"/api/v1/assumptions/{global_row.id}", json={"value": "99"})
+    assert patch_res.status_code == 403
+
+    del_res = client.delete(f"/api/v1/assumptions/{global_row.id}")
+    assert del_res.status_code == 403
+
+    # Seeded value remains unchanged
+    assert client.get(f"/api/v1/assumptions/{global_row.id}").json()["value"] == "6"
 
 
 def test_create_event_specific_assumption(client):
@@ -74,7 +105,7 @@ def test_create_assumption_with_invalid_event_id_fails(client):
     assert "not exist" in post_res.json()["detail"].lower()
 
 
-def test_api_resolve_assumption_precedence(client):
+def test_api_resolve_assumption_precedence(client, db_session):
     """
     Test resolving an assumption via the API endpoint.
     Verifies that event-specific overrides global.
@@ -91,17 +122,18 @@ def test_api_resolve_assumption_precedence(client):
     )
     event_id = event_res.json()["id"]
 
-    # 2. Create Global assumption: water = 5
-    client.post(
-        "/api/v1/assumptions",
-        json={
-            "category": "WATER",
-            "parameter": "api_test_water_param",
-            "value": "5",
-            "unit": "L/person",
-            "source_type": "REFERENCE",
-        },
+    # 2. Seed Global assumption: water = 5
+    db_session.add(
+        Assumption(
+            category="WATER",
+            parameter="api_test_water_param",
+            value="5",
+            unit="L/person",
+            source_type="REFERENCE",
+            verification_status="VERIFIED",
+        )
     )
+    db_session.commit()
 
     # 3. Create Event-specific assumption: water = 3
     client.post(
@@ -151,11 +183,23 @@ def test_api_resolve_missing_assumption(client):
 
 
 def test_update_and_delete_assumption(client):
-    """Test updating and deleting an assumption."""
-    # Create assumption
+    """Test updating and deleting an event-scoped assumption."""
+    event_res = client.post(
+        "/api/v1/events",
+        json={
+            "name": "Assumption Update Fest",
+            "event_type": "CONFERENCE",
+            "expected_attendees": 100,
+            "duration_days": 1,
+        },
+    )
+    event_id = event_res.json()["id"]
+
+    # Create event-scoped assumption
     create_res = client.post(
         "/api/v1/assumptions",
         json={
+            "event_id": event_id,
             "category": "ENERGY",
             "parameter": "temp_generator_fuel_rate",
             "value": "10",
@@ -163,6 +207,7 @@ def test_update_and_delete_assumption(client):
             "source_type": "ASSUMED",
         },
     )
+    assert create_res.status_code == 201
     assump_id = create_res.json()["id"]
 
     # Update value

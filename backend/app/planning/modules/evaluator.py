@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
+from backend.app.planning.cost_engine.schemas import EventCostItem
 from backend.app.planning.orchestrator.schemas import SustainabilityMetric
 from backend.app.schemas.assumption import ResolvedAssumption
 
@@ -18,6 +19,7 @@ class ModuleEvaluationResult(BaseModel):
     module_name: str
     success: bool = True
     estimated_cost: Optional[Decimal] = None
+    cost_items: List[EventCostItem] = Field(default_factory=list)
     metrics: Dict[str, Any] = Field(default_factory=dict)
     sustainability_indicators: List[SustainabilityMetric] = Field(default_factory=list)
     assumptions_used: List[ResolvedAssumption] = Field(default_factory=list)

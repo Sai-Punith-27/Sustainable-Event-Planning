@@ -11,7 +11,14 @@ from backend.app.models.token import RefreshToken
 from backend.app.models.institution import Institution
 from backend.app.models.membership import InstitutionMembership
 from backend.app.models.invitation import Invitation
-from backend.app.models.audit import MembershipAuditLog
+from backend.app.models.audit import (
+    MembershipAuditLog,
+    EventAuditLog,
+    AuditArchiveManifest,
+    AuditArchiveManifestItem,
+)
+from backend.app.models.collaboration import EventCollaborator, EventReviewer
+from backend.app.models.plan_version import EventConfiguration, PlanVersion
 
 __all__ = [
     "Base",
@@ -28,4 +35,11 @@ __all__ = [
     "InstitutionMembership",
     "Invitation",
     "MembershipAuditLog",
+    "EventAuditLog",
+    "AuditArchiveManifest",
+    "AuditArchiveManifestItem",
+    "EventCollaborator",
+    "EventReviewer",
+    "EventConfiguration",
+    "PlanVersion",
 ]

@@ -76,7 +76,7 @@ class TestPostgreSQLMigrationVerification:
 
     def test_migration_head_is_at_least_004(self, pg_session: Session):
         result = pg_session.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert result in ("004_auth_foundation", "005_institution_governance")
+        assert result in ("004_auth_foundation", "005_institution_governance", "006_event_persistence")
 
     def test_users_and_refresh_tokens_tables_exist_in_postgres(self, pg_engine):
         inspector = inspect(pg_engine)
@@ -277,3 +277,133 @@ class TestPostgreSQLAuthLifecycle:
         h = hash_refresh_token(refresh_secret)
         rec = pg_session.query(RefreshToken).filter(RefreshToken.token_hash == h).first()
         assert rec.is_revoked is True
+
+    def test_postgres_true_concurrent_refresh_race_single_child_and_replay(
+        self, pg_engine, pg_session: Session, pg_client: TestClient
+    ):
+        """
+        Workstream B PostgreSQL concurrency verification:
+        Two genuine parallel threads with independent DB sessions race on the exact
+        same refresh token via FOR UPDATE row locking. Both receive HTTP-equivalent
+        replacement sessions with identical replacement_secret, exactly ONE child
+        RefreshToken row is created, and post-grace replay revokes the whole family.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        from fastapi import HTTPException
+        from backend.app.services.auth_service import auth_service
+
+        test_email = "true_race@pgtest.edu"
+        user = User(
+            email=test_email,
+            hashed_password=hash_password("true_race_passphrase_2026"),
+            full_name="Concurrent Race Tester",
+            is_active=True,
+            is_verified=True,
+        )
+        pg_session.add(user)
+        pg_session.commit()
+
+        login_res = pg_client.post(
+            "/api/v1/auth/login",
+            json={"email": test_email, "password": "true_race_passphrase_2026"},
+        )
+        assert login_res.status_code == 200
+        refresh_1 = login_res.cookies[settings.REFRESH_COOKIE_NAME]
+        h1 = hash_refresh_token(refresh_1)
+        rec_1 = pg_session.query(RefreshToken).filter(RefreshToken.token_hash == h1).one()
+        family_id = rec_1.family_id
+
+        SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=pg_engine)
+        barrier = threading.Barrier(2)
+
+        def _worker():
+            s = SessionFactory()
+            try:
+                barrier.wait(timeout=5)
+                return auth_service.rotate_refresh_token(db=s, refresh_token_secret=refresh_1)
+            finally:
+                s.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_worker)
+            f2 = pool.submit(_worker)
+            res1 = f1.result(timeout=10)
+            res2 = f2.result(timeout=10)
+
+        # Both callers converged cleanly onto the single minted replacement token
+        assert res1[1] == res2[1]
+        assert res1[1] != refresh_1
+
+        pg_session.expire_all()
+        family_rows = (
+            pg_session.query(RefreshToken)
+            .filter(RefreshToken.family_id == family_id)
+            .order_by(RefreshToken.id.asc())
+            .all()
+        )
+        assert len(family_rows) == 2
+        assert family_rows[0].is_consumed is True
+        assert family_rows[0].is_revoked is False
+        assert family_rows[1].is_consumed is False
+        assert family_rows[1].is_revoked is False
+
+        # Expire grace window and verify replay terminates entire family
+        family_rows[0].grace_expires_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        pg_session.commit()
+
+        with pytest.raises(HTTPException) as exc_replay:
+            auth_service.rotate_refresh_token(db=pg_session, refresh_token_secret=refresh_1)
+        assert exc_replay.value.status_code == 401
+
+        pg_session.expire_all()
+        revoked_rows = pg_session.query(RefreshToken).filter(RefreshToken.family_id == family_id).all()
+        assert all(r.is_revoked is True for r in revoked_rows)
+
+    def test_postgres_dev_login_isolated_and_gated(
+        self, pg_session: Session, pg_client: TestClient, monkeypatch
+    ):
+        """
+        Verifies PostgreSQL development login binds strictly to STUDENT_ORGANIZER in
+        ecoplan-dev-sandbox, preserves RBAC (403 on admin routes), and blocks non-dev envs.
+        """
+        from backend.app.models.institution import Institution
+        from backend.app.models.membership import InstitutionMembership
+
+        try:
+            monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+            monkeypatch.setattr(settings, "ENABLE_DEV_LOGIN", None)
+
+            r_gmail = pg_client.post(
+                "/api/v1/auth/dev-login",
+                json={"email": "dev_pg@gmail.com", "password": "dev-pg-password"},
+            )
+            assert r_gmail.status_code == 200, r_gmail.text
+            tok = r_gmail.json()["access_token"]
+            hdrs = {"Authorization": f"Bearer {tok}"}
+
+            r_me = pg_client.get("/api/v1/auth/me", headers=hdrs)
+            assert r_me.status_code == 200
+            assert r_me.json()["active_membership"]["role"] == "STUDENT_ORGANIZER"
+            assert r_me.json()["active_membership"]["department"] == "Development Sandbox"
+            sandbox = pg_session.query(Institution).filter(Institution.slug == "ecoplan-dev-sandbox").one()
+            assert r_me.json()["active_membership"]["institution_id"] == sandbox.id
+            assert sandbox.name == "EcoPlan Development Sandbox"
+            assert pg_client.get("/api/v1/admin/audit-logs", headers=hdrs).status_code == 403
+
+            # Verify staging & production reject dev-login cleanly
+            for env_name in ("staging", "production"):
+                monkeypatch.setattr(settings, "ENVIRONMENT", env_name)
+                assert (
+                    pg_client.post(
+                        "/api/v1/auth/dev-login",
+                        json={"email": "dev_pg@outlook.com", "password": "pw"},
+                    ).status_code
+                    == 403
+                )
+        finally:
+            pg_session.query(RefreshToken).delete()
+            pg_session.query(InstitutionMembership).delete()
+            pg_session.query(Institution).filter(Institution.slug == "ecoplan-dev-sandbox").delete()
+            pg_session.query(User).filter(User.email == "dev_pg@gmail.com").delete()
+            pg_session.commit()

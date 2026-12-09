@@ -88,8 +88,13 @@ describe('PlanCard & Sustainability Metrics Handling', () => {
     expect(screen.getByText('450')).toBeInTheDocument();
     expect(screen.getByText('50')).toBeInTheDocument();
     expect(screen.getByText('Zero Plastic')).toBeInTheDocument();
-    expect(screen.getByText(/Costs ₹5,000 more than Budget-Focused/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Why this plan\?/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Important Trade-off/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Costs ₹5,000 more than Budget-Focused/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Minimizes single-use disposables/i)).not.toBeInTheDocument();
     expect(screen.getByText('All preferences satisfied')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /View Details/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Select this Plan/i })).toBeInTheDocument();
   });
 
   it('CRITICAL DEFECT FIX: formats 40 reusable items as 40% and NEVER 4000%', () => {
@@ -566,6 +571,178 @@ describe('PlansPage Multi-Plan Grid Rendering', () => {
     expect(screen.getByText('Infeasible (Over budget)')).toBeInTheDocument();
     // Feasible plan still shows All satisfied
     expect(screen.getByText('All satisfied')).toBeInTheDocument();
+  });
+
+  describe('Global Collapsible Cost Breakdown Across All Events & Alternatives', () => {
+    const buildRichAlternatives = (): PlanAlternative[] => [
+      {
+        ...basePlan,
+        plan_id: 'alt_budget',
+        name: 'Budget Saver',
+        planning_objective: 'BUDGET_FOCUSED',
+        estimated_cost: '32000',
+        budget_remaining: '18000',
+        cost_breakdown: [
+          { category: 'Food Catering', description: 'Main Lunch & Snacks', amount: 28000, source_type: 'ESTIMATED' },
+          { category: 'Packaging & Plates', description: 'Compostable Paper Plates', amount: 2500, source_type: 'ESTIMATED' },
+          { category: 'Waste Handling', description: 'Bin Collection & Sorting', amount: 1500, source_type: 'ESTIMATED' },
+        ],
+      },
+      {
+        ...basePlan,
+        plan_id: 'alt_balanced',
+        name: 'Cost-Waste Balanced',
+        planning_objective: 'BALANCED',
+        estimated_cost: '38000',
+        budget_remaining: '12000',
+        cost_breakdown: [
+          { category: 'Food Catering', description: 'Balanced Veg/Non-Veg Menu', amount: 33000, source_type: 'ESTIMATED' },
+          { category: 'Reusable Tableware', description: 'Steel Plates Rental', amount: 3500, source_type: 'ESTIMATED' },
+          { category: 'Waste Handling', description: 'Dual-Stream Composting', amount: 1500, source_type: 'ESTIMATED' },
+        ],
+      },
+      {
+        ...basePlan,
+        plan_id: 'alt_eco',
+        name: 'Sustainability Focused',
+        planning_objective: 'SUSTAINABILITY_FOCUSED',
+        estimated_cost: '44000',
+        budget_remaining: '6000',
+        cost_breakdown: [
+          { category: 'Food Catering', description: 'Local Organic Catering', amount: 36000, source_type: 'ESTIMATED' },
+          { category: '100% Reusable Rental', description: 'Washed Steel Utensils & Glasses', amount: 6000, source_type: 'ESTIMATED' },
+          { category: 'Waste Diversion', description: 'On-site Composting Team', amount: 2000, source_type: 'ESTIMATED' },
+        ],
+      },
+    ];
+
+    it.each([
+      { id: 12, name: 'Existing Tech Fest', event_type: 'TECH_FEST', expected_attendees: 150 },
+      { id: 99, name: 'New Eco Hackathon', event_type: 'HACKATHON', expected_attendees: 250 },
+      { id: 105, name: 'Department Cultural Gala', event_type: 'CULTURAL_FEST', expected_attendees: 300 },
+    ])(
+      'hides repetitive line-by-line cost breakdown by default across all 3 alternatives for $event_type ($name) and expands on demand',
+      (evt) => {
+        sessionStorage.setItem('wizard_event', JSON.stringify(evt));
+        sessionStorage.setItem(
+          'wizard_budget',
+          JSON.stringify({ total_budget: '50000', currency: 'INR' })
+        );
+        sessionStorage.setItem(
+          'wizard_planning_response',
+          JSON.stringify({
+            ...createPlanningResponse(buildRichAlternatives()),
+            event_id: evt.id,
+            event_name: evt.name,
+            expected_attendees: evt.expected_attendees,
+          })
+        );
+
+        render(
+          <BrowserRouter>
+            <PlanningWizardProvider>
+              <PlansPage />
+            </PlanningWizardProvider>
+          </BrowserRouter>
+        );
+
+        // Essential plan elements remain visible across all three alternatives
+        expect(screen.getByText('Budget Saver')).toBeInTheDocument();
+        expect(screen.getByText('Cost-Waste Balanced')).toBeInTheDocument();
+        expect(screen.getByText('Sustainability Focused')).toBeInTheDocument();
+        expect(screen.getByText('₹32,000')).toBeInTheDocument();
+        expect(screen.getByText('₹38,000')).toBeInTheDocument();
+        expect(screen.getByText('₹44,000')).toBeInTheDocument();
+        expect(screen.getAllByText(/Budget Limit:/i).length).toBeGreaterThanOrEqual(3);
+        expect(screen.getByText(/Remaining: ₹18,000/i)).toBeInTheDocument();
+        expect(screen.getByText(/Remaining: ₹12,000/i)).toBeInTheDocument();
+        expect(screen.getByText(/Remaining: ₹6,000/i)).toBeInTheDocument();
+        expect(screen.getAllByRole('button', { name: /Select this Plan/i })).toHaveLength(3);
+
+        // Repetitive category breakdown items and removed Why/Trade-off sections MUST NOT appear
+        expect(screen.queryByTestId('detailed-cost-breakdown-list')).not.toBeInTheDocument();
+        expect(screen.queryByText('Main Lunch & Snacks')).not.toBeInTheDocument();
+        expect(screen.queryByText('Compostable Paper Plates')).not.toBeInTheDocument();
+        expect(screen.queryByText('On-site Composting Team')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Why this plan\?/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Important Trade-off/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Costs ₹5,000 more than Budget-Focused/i)).not.toBeInTheDocument();
+        expect(screen.queryByText(/Minimizes single-use disposables/i)).not.toBeInTheDocument();
+        expect(screen.getAllByText('All preferences satisfied')).toHaveLength(3);
+        expect(screen.getAllByRole('button', { name: /View Details/i })).toHaveLength(3);
+
+        // Compact expandable toggles start collapsed
+        const expandButtons = screen.getAllByRole('button', {
+          name: /View Detailed Cost Breakdown/i,
+        });
+        expect(expandButtons).toHaveLength(3);
+        expandButtons.forEach((btn) => {
+          expect(btn).toHaveAttribute('aria-expanded', 'false');
+        });
+
+        // Expanding one alternative reveals its detailed components without expanding others
+        fireEvent.click(expandButtons[0]);
+        expect(expandButtons[0]).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByTestId('detailed-cost-breakdown-list')).toBeInTheDocument();
+        expect(screen.getByText('Food Catering')).toBeInTheDocument();
+        expect(screen.getByText('Main Lunch & Snacks')).toBeInTheDocument();
+        expect(screen.getByText('₹28,000')).toBeInTheDocument();
+        expect(screen.getByText('Packaging & Plates')).toBeInTheDocument();
+        expect(screen.queryByText('On-site Composting Team')).not.toBeInTheDocument();
+
+        // Collapsing returns to compact state
+        fireEvent.click(screen.getByRole('button', { name: /Hide Detailed Cost Breakdown/i }));
+        expect(screen.queryByTestId('detailed-cost-breakdown-list')).not.toBeInTheDocument();
+      }
+    );
+
+    it('keeps cost breakdown collapsed by default in PlanComparisonPage desktop and mobile views and expands cleanly', () => {
+      sessionStorage.setItem(
+        'wizard_event',
+        JSON.stringify({ id: 201, name: 'Campus Summit', event_type: 'CONFERENCE', expected_attendees: 180 })
+      );
+      sessionStorage.setItem(
+        'wizard_budget',
+        JSON.stringify({ total_budget: '50000', currency: 'INR' })
+      );
+      sessionStorage.setItem(
+        'wizard_planning_response',
+        JSON.stringify(createPlanningResponse(buildRichAlternatives()))
+      );
+
+      render(
+        <BrowserRouter>
+          <PlanningWizardProvider>
+            <PlanComparisonPage />
+          </PlanningWizardProvider>
+        </BrowserRouter>
+      );
+
+      // Core comparison columns & figures visible (desktop + mobile markup both rendered in JSDOM)
+      expect(screen.getAllByText('Budget Saver').length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText('Cost-Waste Balanced').length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText('Sustainability Focused').length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText(/Configured Budget:/i).length).toBeGreaterThan(0);
+
+      // Detailed breakdown lists and Key Trade-offs row must not appear by default
+      expect(screen.queryByTestId('detailed-cost-breakdown-list')).not.toBeInTheDocument();
+      expect(screen.queryByText('Main Lunch & Snacks')).not.toBeInTheDocument();
+      expect(screen.queryByText(/Key Trade-offs/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Important Trade-off/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Why this plan\?/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/Costs ₹5,000 more than Budget-Focused/i)).not.toBeInTheDocument();
+
+      const toggles = screen.getAllByRole('button', {
+        name: /View Detailed Cost Breakdown/i,
+      });
+      // 3 in desktop table + 3 in mobile cards = 6
+      expect(toggles).toHaveLength(6);
+
+      fireEvent.click(toggles[0]);
+      expect(screen.getByTestId('detailed-cost-breakdown-list')).toBeInTheDocument();
+      expect(screen.getByText('Food Catering')).toBeInTheDocument();
+      expect(screen.getByText('₹28,000')).toBeInTheDocument();
+    });
   });
 
   describe('formatCurrency Financial Precision & Formatting', () => {

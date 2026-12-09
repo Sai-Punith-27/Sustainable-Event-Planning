@@ -5,6 +5,8 @@ from backend.app.services.auth_service import auth_service, AuthService
 from backend.app.services.provisioning_service import provisioning_service, ProvisioningService
 from backend.app.services.invitation_service import invitation_service, InvitationService
 from backend.app.services.membership_service import membership_service, MembershipService
+from backend.app.services.collaboration_service import collaboration_service, CollaborationService
+from backend.app.services.plan_version_service import plan_version_service, PlanVersionService
 
 __all__ = [
     "event_service",
@@ -21,4 +23,8 @@ __all__ = [
     "InvitationService",
     "membership_service",
     "MembershipService",
+    "collaboration_service",
+    "CollaborationService",
+    "plan_version_service",
+    "PlanVersionService",
 ]
